@@ -190,11 +190,11 @@ if(VKSHARE_BUILD_TESTS)
     if(VKSHARE_BUILD_HIP_DEMO)
         find_path(VKSHARE_HIP_INCLUDE_DIR
             NAMES hip/hip_runtime_api.h
-            HINTS /opt/rocm/include /usr/include
+            HINTS "$ENV{CONDA_PREFIX}/include" /opt/rocm/include /usr/include
         )
         find_library(VKSHARE_HIP_LIBRARY
             NAMES amdhip64
-            HINTS /opt/rocm/lib /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib
+            HINTS "$ENV{CONDA_PREFIX}/lib" /opt/rocm/lib /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib
         )
         if(VKSHARE_HIP_INCLUDE_DIR AND VKSHARE_HIP_LIBRARY)
             add_executable(vkshare_hip_demo examples/vkshare_hip_demo.c)
@@ -214,7 +214,7 @@ if(VKSHARE_BUILD_TESTS)
     if(VKSHARE_BUILD_L0_DEMO)
         find_path(VKSHARE_L0_INCLUDE_DIR
             NAMES level_zero/ze_api.h
-            HINTS /usr/include /usr/local/include
+            HINTS "$ENV{CONDA_PREFIX}/include" /usr/include /usr/local/include
         )
         find_library(VKSHARE_L0_LIBRARY
             NAMES ze_loader libze_loader.so.1

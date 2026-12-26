@@ -2,9 +2,11 @@
  * vkshare_l0_demo.c — Intel Level Zero zero-copy Vulkan <-> Level Zero DMA-BUF
  * buffer interop scaffold.
  *
- * Built automatically when <level_zero/ze_api.h> and libze_loader are present.
- * Untested locally without an Intel Level Zero runtime; ready to validate on
- * Intel Arc / Data Center GPU Max hosts (DMA_BUF, 16-byte device UUID match).
+ * Built automatically when <level_zero/ze_api.h> and libze_loader are present
+ * (via $CONDA_PREFIX or system paths). Compile-verified against Level Zero
+ * 1.37.0 (GCC 15.3.0, -Wall -Wextra) and confirmed to [skip] cleanly without
+ * an Intel Level Zero GPU runtime; hardware runtime verification pending an
+ * Intel Arc / Data Center GPU Max host (DMA_BUF, 16-byte device UUID match).
  *
  * Flow:
  *   1. Vulkan exports a 64 KiB VkBuffer via vkshare_export_buffer(VKSHARE_HANDLE_DMA_BUF).
@@ -15,8 +17,9 @@
  *   4. Pass 2 (Level Zero -> Vulkan): Level Zero writes pattern B and waits on its
  *      command queue; Vulkan reads back and verifies bit-for-bit.
  *
- * Note: Cross-API GPU-side semaphore sync with Level Zero will become even cleaner
- * once optional VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT lands in vkshare.
+ * Note: This demo currently uses host fences for cross-API ordering; optional
+ * one-shot binary SYNC_FD semaphores are now available in libvkshare via
+ * vkshare_export_sync_fd() / vkshare_import_sync_fd().
  */
 #include "vkshare.h"
 

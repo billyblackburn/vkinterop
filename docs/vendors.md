@@ -17,9 +17,9 @@ subsystem adapter sits on top as an optional, CMake-gated example under [`exampl
 | --- | --- | --- | --- | --- | --- |
 | **Vulkan ↔ Vulkan** | [`tests/test_vkshare.c`](../tests/test_vkshare.c) *(verified RADV, NVIDIA RTX 3070 `615.71.09`, Lavapipe)* | `OPAQUE_FD` + `DMA_BUF` | Same physical device | Binary + timeline `OPAQUE_FD`, binary `SYNC_FD` | `vkshare_import_*` duplicates fd (`FD_CLOEXEC`); caller closes original |
 | **NVIDIA CUDA** *(+ PyTorch CUDA)* | [`examples/vkshare_cuda_demo.c`](../examples/vkshare_cuda_demo.c) *(verified RTX 4060/5090)* | `OPAQUE_FD` (`allocation_size`, `dedicated_allocation`) | `CUuuid` == `deviceUUID` | Timeline `OPAQUE_FD` (`cuImportExternalSemaphore`) | CUDA takes ownership of fd on success |
-| **AMD ROCm / HIP** *(+ PyTorch ROCm)* | [`examples/vkshare_hip_demo.c`](../examples/vkshare_hip_demo.c) *(scaffold)* | `OPAQUE_FD` (`allocation_size`, `dedicated_allocation`) | `hipUUID` == `deviceUUID` | Timeline `OPAQUE_FD` (`hipImportExternalSemaphore`) | HIP takes ownership of fd on success |
+| **AMD ROCm / HIP** *(+ PyTorch ROCm)* | [`examples/vkshare_hip_demo.c`](../examples/vkshare_hip_demo.c) *(compile-verified ROCm 7.2.4; runtime pending supported ROCm dGPU)* | `OPAQUE_FD` (`allocation_size`, `dedicated_allocation`) | `hipUUID` == `deviceUUID` (with `VK_EXT_pci_bus_info` ↔ `hipDeviceGetPCIBusId` fallback for RADV) | Timeline `OPAQUE_FD` (`hipImportExternalSemaphore`) | HIP takes ownership of fd on success |
 | **OpenGL / EGL** | [`examples/vkshare_gl_demo.c`](../examples/vkshare_gl_demo.c) *(verified RADV + RTX 4060)* | `OPAQUE_FD` (`allocation_size`, `dedicated_allocation`) | `GL_DEVICE_UUID_EXT` == `deviceUUID` | Two binary `OPAQUE_FD` semaphores (`GL_EXT_semaphore_fd`) | OpenGL takes ownership of fd on success |
-| **Intel Level Zero / SYCL** | [`examples/vkshare_l0_demo.c`](../examples/vkshare_l0_demo.c) *(scaffold)* | `DMA_BUF` (`ze_external_memory_import_fd_t`) | `ze_device_uuid_t` == `deviceUUID` | Host fence in demo (`SYNC_FD` available in `libvkshare`) | Caller closes fd after `zeMemAllocDevice` returns |
+| **Intel Level Zero / SYCL** | [`examples/vkshare_l0_demo.c`](../examples/vkshare_l0_demo.c) *(compile-verified L0 1.37.0; runtime pending Intel GPU)* | `DMA_BUF` (`ze_external_memory_import_fd_t`) | `ze_device_uuid_t` == `deviceUUID` | Host fence in demo (`SYNC_FD` available in `libvkshare`) | Caller closes fd after `zeMemAllocDevice` returns |
 | **GBM / Wayland** | [`examples/vkshare_gbm_demo.c`](../examples/vkshare_gbm_demo.c), [`examples/vkshare_wayland_demo.c`](../examples/vkshare_wayland_demo.c) | `DMA_BUF` + DRM modifier | DRM render node | Implicit sync (`SYNC_FD` / DRM syncobj roadmap) | `vkshare_import_image` duplicates fd; caller closes original |
 
 ## Key driver pitfalls handled for you
@@ -28,6 +28,7 @@ subsystem adapter sits on top as an optional, CMake-gated example under [`exampl
 - **Allocation size vs. logical size:** CUDA/HIP/OpenGL import calls expect `shared_buf.allocation_size` (which may be padded, e.g., 64 KiB on NVIDIA), while mapping/buffer storage uses `shared_buf.size`.
 - **Dedicated allocations:** Pass `shared_buf.dedicated_allocation` through to `CUDA_EXTERNAL_MEMORY_DEDICATED`, `hipExternalMemoryDedicated`, or `GL_DEDICATED_MEMORY_OBJECT_EXT`.
 - **Exact fd ownership:** Keep track of whether the consumer duplicates (`vkshare_import_*`, Level Zero) or consumes (`cuImportExternal*`, `hipImportExternal*`, `glImport*FdEXT`) the fd — never double-close.
+- **RADV vs. ROCm `deviceUUID` mismatch:** Mesa RADV derives `deviceUUID` from PCI BDF while ROCm `hipDeviceGetUuid` returns KFD `unique_id` (or `"XX..."` on APUs), so [`examples/vkshare_hip_demo.c`](../examples/vkshare_hip_demo.c) falls back to matching `VK_EXT_pci_bus_info` against `hipDeviceGetPCIBusId`.
 
 ## Downstream consumers
 

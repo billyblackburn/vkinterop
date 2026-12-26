@@ -2,9 +2,14 @@
  * vkshare_hip_demo.c — AMD ROCm / HIP zero-copy Vulkan <-> HIP buffer and
  * external semaphore interop scaffold (mirrors examples/vkshare_cuda_demo.c).
  *
- * Built automatically when /opt/rocm/include/hip/hip_runtime_api.h and
- * libamdhip64 are present. Untested locally without ROCm installed; ready to
- * validate on an AMD ROCm host (same-GPU 16-byte UUID match, OPAQUE_FD).
+ * Built automatically when hip/hip_runtime_api.h and libamdhip64 are present
+ * (via $CONDA_PREFIX, /opt/rocm, or system paths). Compile-verified against
+ * ROCm 7.2.4 (GCC 15.3.0, -Wall -Wextra). Matches the GPU by 16-byte
+ * deviceUUID first, falling back to VK_EXT_pci_bus_info <-> hipDeviceGetPCIBusId
+ * (required for Mesa RADV, whose deviceUUID differs from ROCm hipUUID).
+ * Full runtime verification still requires a supported discrete AMD ROCm GPU
+ * (on unsupported Steam Deck Van Gogh gfx1033 APUs, mixing RADV + ROCm KFD
+ * OPAQUE_FD import hangs inside kernel amdgpu_vm_validate).
  *
  * Flow:
  *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) via vkshare_export_buffer()
@@ -30,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #define DEMO_NUM_WORDS 16384u
@@ -179,9 +185,21 @@ int main(void) {
             !vk_has_ext(phys_list[i], VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
             continue;
         }
-        VkPhysicalDeviceIDProperties idp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        bool has_pci = vk_has_ext(phys_list[i], VK_EXT_PCI_BUS_INFO_EXTENSION_NAME);
+        VkPhysicalDevicePCIBusInfoPropertiesEXT pci = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT,
+        };
+        VkPhysicalDeviceIDProperties idp = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
+            .pNext = has_pci ? &pci : NULL,
+        };
         VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &idp};
         vkGetPhysicalDeviceProperties2(phys_list[i], &p2);
+        char vk_bdf[32] = {0};
+        if (has_pci) {
+            snprintf(vk_bdf, sizeof(vk_bdf), "%04x:%02x:%02x.%x",
+                     pci.pciDomain, pci.pciBus, pci.pciDevice, pci.pciFunction);
+        }
         for (int h = 0; h < hip_count; ++h) {
             hipUUID uuid;
             memset(&uuid, 0, sizeof(uuid));
@@ -192,6 +210,17 @@ int main(void) {
                 printf("[info] matched Vulkan '%s' <-> HIP device %d by 16-byte deviceUUID\n",
                        p2.properties.deviceName, h);
                 break;
+            }
+            if (has_pci) {
+                char hip_bdf[64] = {0};
+                if (hipDeviceGetPCIBusId(hip_bdf, (int)sizeof(hip_bdf), h) == hipSuccess &&
+                    strcasecmp(vk_bdf, hip_bdf) == 0) {
+                    phys = phys_list[i];
+                    matched_hip = h;
+                    printf("[info] matched Vulkan '%s' <-> HIP device %d by PCI bus ID %s (deviceUUID differs)\n",
+                           p2.properties.deviceName, h, vk_bdf);
+                    break;
+                }
             }
         }
     }

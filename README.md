@@ -80,8 +80,8 @@ full FD-ownership, UUID-matching, and synchronization guide:
 | **NVIDIA CUDA** *(+ PyTorch CUDA)* | [`examples/vkshare_cuda_demo.c`](examples/vkshare_cuda_demo.c) | `OPAQUE_FD` buffer + timeline `OPAQUE_FD` | Verified (RTX 4060 / 5090 + VVL) |
 | **OpenGL / EGL** | [`examples/vkshare_gl_demo.c`](examples/vkshare_gl_demo.c) | `OPAQUE_FD` buffer + 2 binary `OPAQUE_FD` semaphores | Verified (RADV + RTX 4060 + VVL) |
 | **GBM / Wayland** | [`examples/vkshare_gbm_demo.c`](examples/vkshare_gbm_demo.c), [`examples/vkshare_wayland_demo.c`](examples/vkshare_wayland_demo.c) | `DMA_BUF` + DRM format modifier | Verified (RADV GBM+Wayland; NVIDIA GBM) |
-| **AMD ROCm / HIP** *(+ PyTorch ROCm)* | [`examples/vkshare_hip_demo.c`](examples/vkshare_hip_demo.c) | `OPAQUE_FD` buffer + timeline `OPAQUE_FD` | Scaffold (SDK-gated; untested without ROCm) |
-| **Intel Level Zero / SYCL** | [`examples/vkshare_l0_demo.c`](examples/vkshare_l0_demo.c) | `DMA_BUF` buffer (host fence today; `SYNC_FD` available in `libvkshare`) | Scaffold (SDK-gated; untested without L0) |
+| **AMD ROCm / HIP** *(+ PyTorch ROCm)* | [`examples/vkshare_hip_demo.c`](examples/vkshare_hip_demo.c) | `OPAQUE_FD` buffer + timeline `OPAQUE_FD` | Compile-verified (ROCm 7.2.4, `-Wall -Wextra`); PCI BDF fallback for RADV; runtime pending supported ROCm dGPU |
+| **Intel Level Zero / SYCL** | [`examples/vkshare_l0_demo.c`](examples/vkshare_l0_demo.c) | `DMA_BUF` buffer (host fence today; `SYNC_FD` available in `libvkshare`) | Compile-verified (Level Zero 1.37.0, `-Wall -Wextra`); runtime pending Intel GPU |
 
 ## Requirements
 
