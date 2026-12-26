@@ -225,11 +225,11 @@ On a headless host or CI runner with no Wayland display it prints `[skip]` and e
 
 ### Verified cross-vendor matrix
 
-| Stack | Image + Buffer + IPC + Timeline | GBM | Wayland | CUDA Interop | OpenGL/EGL Interop | OBS (`obs-vkshare`) | VVL + SyncVal |
+| Stack | Image + Buffer + IPC + Timeline + SYNC_FD | GBM | Wayland | CUDA Interop | OpenGL/EGL Interop | OBS (`obs-vkshare`) | VVL + SyncVal |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **AMD RADV** (Steam Deck, Mesa 26.2) | Pass (`DMA_BUF` + `OPAQUE_FD`, tiled `0x200000008401b03`) | Pass | Pass | N/A | **Pass** (2 binary `OPAQUE_FD` sems) | Pass (OBS 33.0.3 explicit DRM syncobj) | Pass + ASan/UBSan/LSan |
-| **NVIDIA** (RTX 4060 `580.178.04`, RTX 5090 `620.73`) | Pass (`DMA_BUF` + `OPAQUE_FD`, tiled `0x300000000606015`) | Pass | Headless | **Pass** (`CUdeviceptr` + timeline=1/2) | **Pass** (RTX 4060, 2 binary `OPAQUE_FD` sems) | — | Pass |
-| **Mesa Lavapipe** (Ubuntu 24.04 CI) | Pass | Skip (no DRM node) | Headless | N/A | Skip (UUID mismatch) | — | Pass + ASan/UBSan/LSan |
+| **AMD RADV** (Steam Deck, Mesa 26.2) | Pass (`DMA_BUF` + `OPAQUE_FD`, tiled `0x200000008401b03`, `SYNC_FD`) | Pass | Pass | N/A | **Pass** (2 binary `OPAQUE_FD` sems) | Pass (OBS 33.0.3 explicit DRM syncobj) | Pass + ASan/UBSan/LSan |
+| **NVIDIA** (RTX 3070 `595.99.02` / `615.71.09`, RTX 4060 `580.178.04`, RTX 5090 `620.73`) | Pass (`DMA_BUF` + `OPAQUE_FD`, tiled `0x300000000606015`, `SYNC_FD` verified RTX 3070 `615.71.09`) | Pass | Headless | **Pass** (`CUdeviceptr` + timeline=1/2) | **Pass** (RTX 3070 / 4060, 2 binary `OPAQUE_FD` sems) | — | Pass |
+| **Mesa Lavapipe** (Ubuntu 24.04 CI) | Pass (`SYNC_FD`) | Skip (no DRM node) | Headless | N/A | Skip (UUID mismatch) | — | Pass + ASan/UBSan/LSan |
 
 ### NVIDIA / second-vendor check
 
@@ -403,7 +403,12 @@ if (sync_fd >= 0) close(sync_fd); /* or poll() it first; vkshare kept a duplicat
 - **NVIDIA notes**: NVIDIA drivers may return exported fds without `FD_CLOEXEC`; `vkshare`
   sets it explicitly before returning. NVIDIA also pads small DMA-BUF backing sizes (for
   example a 64x64 RGBA8 BO may have a 64 KiB backing fd), so mismatch rejection uses the
-  actual fd size rather than assuming `width * height * bytes_per_pixel`.
+  actual fd size rather than assuming `width * height * bytes_per_pixel`. `SYNC_FD`
+  (`VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT`) export/import, `poll()` readiness,
+  `fd == -1` already-signaled import, reusable multi-pass, and pipelined 4-pass ping-pong
+  are verified clean under VVL + Synchronization Validation on RTX 3070 (`615.71.09`;
+  `595.99.02` also exposed `sem_sync_fd(export=1 import=1)` and passed all functional checks,
+  catching two `oldLayout` test bugs).
 
 ## Scope and non-goals
 
