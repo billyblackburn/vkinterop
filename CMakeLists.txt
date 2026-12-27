@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(vkshare VERSION 0.1.0 LANGUAGES C)
+project(vkshare VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -82,6 +82,7 @@ if(VKSHARE_BUILD_TESTS)
     add_test(NAME vkshare_buffer_ipc_test COMMAND vkshare_test --ipc-buffer)
     add_test(NAME vkshare_timeline_test COMMAND vkshare_test --timeline)
     add_test(NAME vkshare_sync_fd_test COMMAND vkshare_test --sync-fd)
+    add_test(NAME vkshare_multiplane_test COMMAND vkshare_test --multi-plane)
 
     option(VKSHARE_BUILD_GBM_DEMO "Build the optional GBM DMA-BUF import demo" ON)
     if(VKSHARE_BUILD_GBM_DEMO)

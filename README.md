@@ -21,7 +21,8 @@ transitions, synchronization protocol, UI, and lifetime. `vkshare` never creates
 
 - **Attach to an app device** — `vkshare_device_create(instance, physical_device, device, &ctx)`
 - **Capability queries** — `vkshare_device_caps`, `vkshare_query_image_support`,
-  `vkshare_query_buffer_support`, `vkshare_find_drm_modifier`
+  `vkshare_query_buffer_support`, `vkshare_find_drm_modifier`,
+  `vkshare_query_drm_modifier_planes`
 - **Shareable buffers** —
   - `vkshare_export_buffer`: create an exportable `VkBuffer` and return its `VkBuffer`,
     `VkDeviceMemory`, `size`, `allocation_size`, `dedicated_allocation`, and fd
@@ -32,7 +33,8 @@ transitions, synchronization protocol, UI, and lifetime. `vkshare` never creates
   - Destroy with `vkshare_buffer_destroy`
 - **Shareable 2D images** —
   - `vkshare_export_image`: create an exportable image and return its `VkImage`,
-    `VkDeviceMemory`, layout metadata (`row_pitch`, `offset`, `size`), and fd
+    `VkDeviceMemory`, layout metadata (`row_pitch`, `offset`, `size`, `plane_count`,
+    and per-plane `plane_layouts`), and fd
   - `vkshare_import_image`: import an fd into an app device (duplicates the fd with
     `FD_CLOEXEC` internally; when `fstat` reports a positive fd size, it rejects an fd
     that is too small for the requested layout — catching mismatched size/format metadata)
@@ -40,6 +42,11 @@ transitions, synchronization protocol, UI, and lifetime. `vkshare` never creates
   - Tiling: `VK_IMAGE_TILING_LINEAR`, `VK_IMAGE_TILING_OPTIMAL`, and
     `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` (including automatic modifier selection on
     export)
+  - Multi-plane DRM format modifier images (NV12 `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM`,
+    AMD DCC metadata planes, up to `VKSHARE_MAX_IMAGE_PLANES = 4`): all memory planes are
+    bound to one `VkDeviceMemory` and exported as one DMA-BUF fd with per-plane offsets,
+    sizes, and row pitches; import takes the producer's `plane_count`/`plane_layouts`
+  - Disjoint multi-plane binding (`VK_IMAGE_CREATE_DISJOINT_BIT`) is rejected loudly
 - **External semaphores** —
   - `OPAQUE_FD`: `vkshare_export_semaphore` / `vkshare_import_semaphore` (binary and timeline;
     permanent import, requires `fd >= 0`).
@@ -119,9 +126,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 `ctest` builds and runs the full ladder (each test degrades gracefully when a driver or
 host lacks a capability; set `VKSHARE_REQUIRE_INTEROP=1` to make missing interop fail):
 
-1. **Single-process roundtrip** (`vkshare_test`): two logical `VkDevice`s on one physical
-   device; exports/imports DMA-BUF DRM-modifier images, copies a pattern, verifies exact
-   contents, checks `FD_CLOEXEC` on exported fds and rejects multi-plane modifiers.
+1. **Single-process roundtrip** (`vkshare_test` and `vkshare_test --multi-plane`): two
+   logical `VkDevice`s on one physical device; exports/imports single-plane DMA-BUF
+   DRM-modifier images plus multi-plane NV12 DRM-modifier images (tiled and linear),
+   verifies both NV12 format planes bit-for-bit, checks `plane_count`/`plane_layouts`
+   metadata and `FD_CLOEXEC` on exported fds, and rejects missing/mismatched plane layouts
+   and disjoint multi-plane flags. Set `VKSHARE_REQUIRE_MULTIPLANE=1` to make an unavailable
+   multi-plane path a failure instead of a skip.
 2. **Real cross-process IPC** (`vkshare_test --ipc` and `vkshare_test --ipc-buffer`): forks and
    `exec`s a separate consumer process; passes the image/buffer fd (and external semaphore fd
    when supported) over a `SOCK_SEQPACKET` Unix socket with `SCM_RIGHTS` (received with
@@ -177,6 +188,11 @@ Run the ladder with Khronos Validation Layers and/or Mesa Lavapipe:
 VKSHARE_VALIDATION=1 \
 VK_ADD_LAYER_PATH=/usr/share/vulkan/explicit_layer.d \
 ctest --test-dir build --output-on-failure
+
+# Direct multi-plane NV12 roundtrip (tiled + linear DRM modifiers)
+VKSHARE_VALIDATION=1 VKSHARE_REQUIRE_MULTIPLANE=1 \
+VK_ADD_LAYER_PATH=/usr/share/vulkan/explicit_layer.d \
+./build/vkshare_test --multi-plane
 
 # Direct IPC run
 VKSHARE_VALIDATION=1 VK_ADD_LAYER_PATH=/usr/share/vulkan/explicit_layer.d \
@@ -282,9 +298,14 @@ if (vkshare_export_image(share, &info, &exported, &fd) != VK_SUCCESS) {
     return 1;
 }
 
-/* Send exported.drm_modifier, exported.row_pitch, fd, width, height, format to peer. */
+/* Send exported.drm_modifier, plane layouts, fd, width, height, format to peer. */
 vkshare_image_info_t peer_info = info;
 peer_info.drm_modifier = exported.drm_modifier; /* peer passes exported.drm_modifier */
+if (exported.plane_count > 1) {
+    /* Multi-plane DRM modifier (e.g. NV12 or AMD DCC): pass producer plane layouts. */
+    peer_info.plane_count = exported.plane_count;
+    memcpy(peer_info.plane_layouts, exported.plane_layouts, sizeof(peer_info.plane_layouts));
+}
 vkshare_image_t imported;
 if (vkshare_import_image(peer_share, &peer_info, fd, &imported) != VK_SUCCESS) {
     fprintf(stderr, "import failed: %s\n", vkshare_last_error());
@@ -388,12 +409,22 @@ if (sync_fd >= 0) close(sync_fd); /* or poll() it first; vkshare kept a duplicat
   `vkshare_find_drm_modifier`) and pass the exported `drm_modifier` to the importer.
 - **Mesa Lavapipe**: may support DMA-BUF linear images or only `OPAQUE_FD`; the test picks
   whichever is supported and reports capabilities.
-- **Single-plane images only (v0.1)**: the API supports single-plane 2D images with
+- **Multi-plane DRM modifier images (v0.2)**: the API supports 2D images with
   `mipLevels=1`, `arrayLayers=1`, `samples=1`, exclusive sharing, and
-  `initialLayout=VK_IMAGE_LAYOUT_UNDEFINED`. DRM modifiers that require more than one
-  memory plane (for example AMD DCC modifiers) are rejected by
-  `vkshare_find_drm_modifier` and `vkshare_export_image`/`vkshare_import_image` with a loud
-  error rather than silently returning incomplete metadata.
+  `initialLayout=VK_IMAGE_LAYOUT_UNDEFINED`. DRM modifiers with multiple memory planes
+  (for example NV12 `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM` or AMD DCC modifiers with 2–3
+  memory planes) are bound to one `VkDeviceMemory` and exported as one DMA-BUF fd. Export
+  and import populate `vkshare_image_t::plane_count` and `plane_layouts[]` (up to
+  `VKSHARE_MAX_IMAGE_PLANES = 4`); multi-plane imports must pass the producer's
+  `plane_count` and `plane_layouts` in `vkshare_image_info_t`, otherwise
+  `vkshare_import_image` fails loudly with
+  `VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT`. Disjoint multi-plane images
+  (`VK_IMAGE_CREATE_DISJOINT_BIT`, separate memory/FD per plane) are rejected loudly.
+  `vkshare_find_drm_modifier` prefers single-plane modifiers when available and falls
+  back to multi-plane modifiers such as NV12. Verified on Steam Deck RADV `VANGOGH` for
+  NV12 tiled (`0x200000008401b03`) and linear (`0x0`) modifiers with zero host copies;
+  Mesa Lavapipe reports overlapping non-disjoint memory-plane layouts for NV12, so the
+  layout-dependent multi-plane test skips there.
 - **Layout and memory visibility are app-owned**: `vkshare` creates/imports resources and
   returns metadata; it does not know which layout your app uses. In the test, producer and
   consumer both use `VK_IMAGE_LAYOUT_GENERAL` and synchronize queue work with a fence or

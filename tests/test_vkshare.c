@@ -619,6 +619,18 @@ static void destroy_app_device(app_device_t *app) {
     memset(app, 0, sizeof(*app));
 }
 
+static void build_import_info(vkshare_image_info_t *import_info, const vkshare_image_info_t *config,
+                              const vkshare_image_t *exported) {
+    *import_info = *config;
+    if (import_info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+        import_info->drm_modifier = exported->drm_modifier;
+        if (exported->plane_count > 1) {
+            import_info->plane_count = exported->plane_count;
+            memcpy(import_info->plane_layouts, exported->plane_layouts, sizeof(import_info->plane_layouts));
+        }
+    }
+}
+
 static int run_image_roundtrip(app_device_t *a, app_device_t *b,
                                const vkshare_image_info_t *export_info, int use_semaphores,
                                const char *config_label) {
@@ -663,11 +675,20 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
                 (unsigned long long)exported.row_pitch);
         goto cleanup;
     }
-
-    vkshare_image_info_t import_info = *export_info;
-    if (import_info.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
-        import_info.drm_modifier = exported.drm_modifier;
+    if (export_info->tiling != VK_IMAGE_TILING_OPTIMAL) {
+        if (exported.plane_count == 0 || exported.plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+            fprintf(stderr, "[%s] invalid plane_count %u\n", config_label, exported.plane_count);
+            goto cleanup;
+        }
+        if (exported.plane_layouts[0].offset != exported.offset ||
+            exported.plane_layouts[0].row_pitch != exported.row_pitch) {
+            fprintf(stderr, "[%s] plane 0 layout does not mirror top-level offset/row_pitch\n", config_label);
+            goto cleanup;
+        }
     }
+
+    vkshare_image_info_t import_info;
+    build_import_info(&import_info, export_info, &exported);
     r = vkshare_import_image(b->share, &import_info, image_fd, &imported);
     if (r != VK_SUCCESS) {
         fprintf(stderr, "[%s] vkshare_import_image failed: %d (%s)\n", config_label, (int)r, vkshare_last_error());
@@ -684,6 +705,26 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
         fprintf(stderr, "[%s] imported modifier 0x%llx != exported 0x%llx\n", config_label,
                 (unsigned long long)imported.drm_modifier, (unsigned long long)exported.drm_modifier);
         goto cleanup;
+    }
+    if (imported.plane_count != exported.plane_count) {
+        fprintf(stderr, "[%s] imported plane_count %u != exported %u\n", config_label,
+                imported.plane_count, exported.plane_count);
+        goto cleanup;
+    }
+    for (uint32_t pi = 0; pi < exported.plane_count; ++pi) {
+        if (imported.plane_layouts[pi].offset != exported.plane_layouts[pi].offset ||
+            imported.plane_layouts[pi].row_pitch != exported.plane_layouts[pi].row_pitch ||
+            imported.plane_layouts[pi].size != exported.plane_layouts[pi].size) {
+            fprintf(stderr,
+                    "[%s] imported plane %u layout mismatch: off=%llu/%llu pitch=%llu/%llu size=%llu/%llu\n",
+                    config_label, pi, (unsigned long long)imported.plane_layouts[pi].offset,
+                    (unsigned long long)exported.plane_layouts[pi].offset,
+                    (unsigned long long)imported.plane_layouts[pi].row_pitch,
+                    (unsigned long long)exported.plane_layouts[pi].row_pitch,
+                    (unsigned long long)imported.plane_layouts[pi].size,
+                    (unsigned long long)exported.plane_layouts[pi].size);
+            goto cleanup;
+        }
     }
 
     VkDeviceSize data_size = (VkDeviceSize)TEST_WIDTH * TEST_HEIGHT * 4u;
@@ -871,9 +912,9 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
         goto cleanup;
     }
 
-    printf("[ok] %s image: tiling=%d modifier=0x%llx handle_type=%d pitch=%llu size=%llu sync=%s\n",
+    printf("[ok] %s image: tiling=%d modifier=0x%llx handle_type=%d planes=%u pitch=%llu size=%llu sync=%s\n",
            config_label, (int)exported.tiling, (unsigned long long)exported.drm_modifier,
-           (int)export_info->handle_type, (unsigned long long)exported.row_pitch,
+           (int)export_info->handle_type, exported.plane_count, (unsigned long long)exported.row_pitch,
            (unsigned long long)exported.size, use_semaphores ? "opaque-fd-semaphore" : "host-fence");
     rc = 0;
 
@@ -987,10 +1028,8 @@ static VkResult export_import_image_pair(app_device_t *a, app_device_t *b, const
         memset(exported, 0, sizeof(*exported));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    vkshare_image_info_t info = *config;
-    if (info.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
-        info.drm_modifier = exported->drm_modifier;
-    }
+    vkshare_image_info_t info;
+    build_import_info(&info, config, exported);
     r = vkshare_import_image(b->share, &info, fd, imported);
     close(fd);
     if (r != VK_SUCCESS) {
@@ -1290,10 +1329,8 @@ static int one_export_import_cycle(app_device_t *a, app_device_t *b, const vksha
         fprintf(stderr, "stress export image failed: %d (%s)\n", (int)r, vkshare_last_error());
         return 1;
     }
-    vkshare_image_info_t info = *config;
-    if (info.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
-        info.drm_modifier = exported.drm_modifier;
-    }
+    vkshare_image_info_t info;
+    build_import_info(&info, config, &exported);
     r = vkshare_import_image(b->share, &info, fd, &imported);
     close(fd);
     fd = -1;
@@ -3933,6 +3970,513 @@ cleanup:
     return rc;
 }
 
+#define NV12_WIDTH 64u
+#define NV12_HEIGHT 64u
+#define NV12_Y_SIZE ((size_t)NV12_WIDTH * NV12_HEIGHT)
+#define NV12_UV_SIZE ((size_t)(NV12_WIDTH / 2u) * (NV12_HEIGHT / 2u) * 2u)
+#define NV12_STAGING_SIZE (NV12_Y_SIZE + NV12_UV_SIZE)
+#define NV12_FORMAT VK_FORMAT_G8_B8R8_2PLANE_420_UNORM
+#define NV12_USAGE (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+
+static void fill_nv12_pattern(uint8_t *buf) {
+    uint8_t *y = buf;
+    uint8_t *uv = buf + NV12_Y_SIZE;
+    for (uint32_t row = 0; row < NV12_HEIGHT; ++row) {
+        for (uint32_t col = 0; col < NV12_WIDTH; ++col) {
+            y[(size_t)row * NV12_WIDTH + col] = (uint8_t)(col * 3u + row * 5u + 7u);
+        }
+    }
+    for (uint32_t row = 0; row < NV12_HEIGHT / 2u; ++row) {
+        for (uint32_t col = 0; col < NV12_WIDTH / 2u; ++col) {
+            size_t idx = ((size_t)row * (NV12_WIDTH / 2u) + col) * 2u;
+            uv[idx + 0] = (uint8_t)(col * 7u + row * 11u + 13u);
+            uv[idx + 1] = (uint8_t)(col * 13u + row * 3u + 29u);
+        }
+    }
+}
+
+static size_t count_nv12_mismatches(const uint8_t *buf) {
+    size_t mismatches = 0;
+    const uint8_t *y = buf;
+    const uint8_t *uv = buf + NV12_Y_SIZE;
+    for (uint32_t row = 0; row < NV12_HEIGHT; ++row) {
+        for (uint32_t col = 0; col < NV12_WIDTH; ++col) {
+            size_t idx = (size_t)row * NV12_WIDTH + col;
+            if (y[idx] != (uint8_t)(col * 3u + row * 5u + 7u)) {
+                ++mismatches;
+            }
+        }
+    }
+    for (uint32_t row = 0; row < NV12_HEIGHT / 2u; ++row) {
+        for (uint32_t col = 0; col < NV12_WIDTH / 2u; ++col) {
+            size_t idx = ((size_t)row * (NV12_WIDTH / 2u) + col) * 2u;
+            if (uv[idx + 0] != (uint8_t)(col * 7u + row * 11u + 13u) ||
+                uv[idx + 1] != (uint8_t)(col * 13u + row * 3u + 29u)) {
+                ++mismatches;
+            }
+        }
+    }
+    return mismatches;
+}
+
+static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
+                                    const vkshare_image_info_t *export_info, int use_semaphores,
+                                    const char *config_label) {
+    int rc = 1;
+    vkshare_image_t exported = {0};
+    vkshare_image_t imported = {0};
+    vkshare_image_t rejected = {0};
+    staging_buffer_t upload = {0};
+    staging_buffer_t download = {0};
+    vkshare_semaphore_t sem_a = {0};
+    vkshare_semaphore_t sem_b = {0};
+    int image_fd = -1;
+    int sem_fd = -1;
+    VkResult r;
+
+    r = vkshare_export_image(a->share, export_info, &exported, &image_fd);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "[%s] vkshare_export_image failed: %d (%s)\n", config_label, (int)r,
+                vkshare_last_error());
+        goto cleanup;
+    }
+    if (exported.image == VK_NULL_HANDLE || exported.memory == VK_NULL_HANDLE || image_fd < 0) {
+        fprintf(stderr, "[%s] export returned invalid handles/fd\n", config_label);
+        goto cleanup;
+    }
+    if (require_cloexec(image_fd, "exported NV12 image") != 0) {
+        goto cleanup;
+    }
+    if (export_info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
+        export_info->drm_modifier != VKSHARE_DRM_MODIFIER_AUTO &&
+        exported.drm_modifier != export_info->drm_modifier) {
+        fprintf(stderr, "[%s] exported modifier 0x%llx != requested 0x%llx\n", config_label,
+                (unsigned long long)exported.drm_modifier,
+                (unsigned long long)export_info->drm_modifier);
+        goto cleanup;
+    }
+    if (exported.plane_count != 2) {
+        fprintf(stderr, "[%s] expected 2 memory planes for NV12, got %u\n", config_label, exported.plane_count);
+        goto cleanup;
+    }
+    for (uint32_t pi = 0; pi < exported.plane_count; ++pi) {
+        if (exported.plane_layouts[pi].size == 0 ||
+            exported.plane_layouts[pi].offset + exported.plane_layouts[pi].size > exported.allocation_size) {
+            fprintf(stderr, "[%s] invalid NV12 plane %u layout: off=%llu size=%llu alloc=%llu\n",
+                    config_label, pi, (unsigned long long)exported.plane_layouts[pi].offset,
+                    (unsigned long long)exported.plane_layouts[pi].size,
+                    (unsigned long long)exported.allocation_size);
+            goto cleanup;
+        }
+    }
+    if (exported.plane_layouts[0].row_pitch < NV12_WIDTH ||
+        exported.plane_layouts[1].row_pitch < NV12_WIDTH) {
+        fprintf(stderr, "[%s] unexpected NV12 row pitches: plane0=%llu plane1=%llu\n", config_label,
+                (unsigned long long)exported.plane_layouts[0].row_pitch,
+                (unsigned long long)exported.plane_layouts[1].row_pitch);
+        goto cleanup;
+    }
+    for (uint32_t pi = 0; pi < exported.plane_count; ++pi) {
+        for (uint32_t pj = pi + 1; pj < exported.plane_count; ++pj) {
+            VkDeviceSize pi_end = exported.plane_layouts[pi].offset + exported.plane_layouts[pi].size;
+            VkDeviceSize pj_end = exported.plane_layouts[pj].offset + exported.plane_layouts[pj].size;
+            if (exported.plane_layouts[pi].offset < pj_end && exported.plane_layouts[pj].offset < pi_end) {
+                if (env_truthy("VKSHARE_REQUIRE_MULTIPLANE")) {
+                    fprintf(stderr,
+                            "[%s] driver reported overlapping memory-plane layouts: plane%u(off=%llu size=%llu) "
+                            "plane%u(off=%llu size=%llu)\n",
+                            config_label, pi, (unsigned long long)exported.plane_layouts[pi].offset,
+                            (unsigned long long)exported.plane_layouts[pi].size, pj,
+                            (unsigned long long)exported.plane_layouts[pj].offset,
+                            (unsigned long long)exported.plane_layouts[pj].size);
+                    goto cleanup;
+                }
+                printf("[skip] %s NV12 skipped: driver reported overlapping non-disjoint memory-plane layouts "
+                       "(plane%u off=%llu size=%llu, plane%u off=%llu size=%llu)\n",
+                       config_label, pi, (unsigned long long)exported.plane_layouts[pi].offset,
+                       (unsigned long long)exported.plane_layouts[pi].size, pj,
+                       (unsigned long long)exported.plane_layouts[pj].offset,
+                       (unsigned long long)exported.plane_layouts[pj].size);
+                rc = 0;
+                goto cleanup;
+            }
+        }
+    }
+
+    /* Multi-plane import without producer plane layouts must fail loudly. */
+    vkshare_image_info_t bad_import;
+    build_import_info(&bad_import, export_info, &exported);
+    bad_import.plane_count = 0;
+    memset(bad_import.plane_layouts, 0, sizeof(bad_import.plane_layouts));
+    r = vkshare_import_image(b->share, &bad_import, image_fd, &rejected);
+    if (r != VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT || vkshare_last_error()[0] == '\0') {
+        fprintf(stderr, "[%s] multi-plane import without layouts was not rejected loudly (r=%d, err=%s)\n",
+                config_label, (int)r, vkshare_last_error());
+        goto cleanup;
+    }
+    if (rejected.image != VK_NULL_HANDLE || rejected.memory != VK_NULL_HANDLE) {
+        fprintf(stderr, "[%s] rejected multi-plane import returned handles\n", config_label);
+        goto cleanup;
+    }
+    build_import_info(&bad_import, export_info, &exported);
+    bad_import.plane_count = 1;
+    r = vkshare_import_image(b->share, &bad_import, image_fd, &rejected);
+    if (r != VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT || vkshare_last_error()[0] == '\0') {
+        fprintf(stderr, "[%s] mismatched multi-plane plane_count was not rejected loudly (r=%d, err=%s)\n",
+                config_label, (int)r, vkshare_last_error());
+        goto cleanup;
+    }
+    if (rejected.image != VK_NULL_HANDLE || rejected.memory != VK_NULL_HANDLE) {
+        fprintf(stderr, "[%s] rejected plane_count import returned handles\n", config_label);
+        goto cleanup;
+    }
+
+    vkshare_image_info_t import_info;
+    build_import_info(&import_info, export_info, &exported);
+    r = vkshare_import_image(b->share, &import_info, image_fd, &imported);
+    close(image_fd);
+    image_fd = -1;
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "[%s] vkshare_import_image failed: %d (%s)\n", config_label, (int)r,
+                vkshare_last_error());
+        goto cleanup;
+    }
+    if (imported.image == VK_NULL_HANDLE || imported.memory == VK_NULL_HANDLE) {
+        fprintf(stderr, "[%s] import returned invalid handles\n", config_label);
+        goto cleanup;
+    }
+    if (imported.drm_modifier != exported.drm_modifier || imported.plane_count != exported.plane_count) {
+        fprintf(stderr, "[%s] imported modifier/plane_count mismatch (mod=0x%llx planes=%u)\n", config_label,
+                (unsigned long long)imported.drm_modifier, imported.plane_count);
+        goto cleanup;
+    }
+    for (uint32_t pi = 0; pi < exported.plane_count; ++pi) {
+        if (imported.plane_layouts[pi].offset != exported.plane_layouts[pi].offset ||
+            imported.plane_layouts[pi].row_pitch != exported.plane_layouts[pi].row_pitch ||
+            imported.plane_layouts[pi].size != exported.plane_layouts[pi].size) {
+            fprintf(stderr,
+                    "[%s] imported plane %u layout mismatch: off=%llu/%llu pitch=%llu/%llu size=%llu/%llu\n",
+                    config_label, pi, (unsigned long long)imported.plane_layouts[pi].offset,
+                    (unsigned long long)exported.plane_layouts[pi].offset,
+                    (unsigned long long)imported.plane_layouts[pi].row_pitch,
+                    (unsigned long long)exported.plane_layouts[pi].row_pitch,
+                    (unsigned long long)imported.plane_layouts[pi].size,
+                    (unsigned long long)exported.plane_layouts[pi].size);
+            goto cleanup;
+        }
+    }
+
+    if (create_staging_buffer(a, (VkDeviceSize)NV12_STAGING_SIZE, &upload) != 0 ||
+        create_staging_buffer(b, (VkDeviceSize)NV12_STAGING_SIZE, &download) != 0) {
+        goto cleanup;
+    }
+    fill_nv12_pattern((uint8_t *)upload.mapped);
+    memset(download.mapped, 0, NV12_STAGING_SIZE);
+    VkMappedMemoryRange flush_range = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+        .memory = upload.memory,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
+    };
+    vkFlushMappedMemoryRanges(a->device, 1, &flush_range);
+
+    if (use_semaphores) {
+        vkshare_semaphore_info_t sem_info = {
+            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+            .timeline = VK_FALSE,
+            .initial_value = 0,
+        };
+        r = vkshare_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
+        if (r != VK_SUCCESS) {
+            fprintf(stderr, "[%s] vkshare_export_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkshare_last_error());
+            goto cleanup;
+        }
+        r = vkshare_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
+        if (r != VK_SUCCESS) {
+            fprintf(stderr, "[%s] vkshare_import_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkshare_last_error());
+            goto cleanup;
+        }
+        close(sem_fd);
+        sem_fd = -1;
+    }
+
+    r = vkResetCommandPool(a->device, a->command_pool, 0);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "vkResetCommandPool(A) failed: %d\n", (int)r);
+        goto cleanup;
+    }
+    r = vkResetCommandPool(b->device, b->command_pool, 0);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "vkResetCommandPool(B) failed: %d\n", (int)r);
+        goto cleanup;
+    }
+    vkResetFences(a->device, 1, &a->fence);
+    vkResetFences(b->device, 1, &b->fence);
+
+    VkImageSubresourceRange range = {
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .baseMipLevel = 0,
+        .levelCount = 1,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+    };
+    VkBufferImageCopy copy_regions[2] = {
+        {
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {NV12_WIDTH, NV12_HEIGHT, 1},
+        },
+        {
+            .bufferOffset = (VkDeviceSize)NV12_Y_SIZE,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {NV12_WIDTH / 2u, NV12_HEIGHT / 2u, 1},
+        },
+    };
+
+    VkCommandBuffer cmd_a = a->command_buffer;
+    VkCommandBuffer cmd_b = b->command_buffer;
+    if (begin_command(cmd_a, "A NV12 record") != 0) {
+        goto cleanup;
+    }
+    VkImageMemoryBarrier barrier_a = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = 0,
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = exported.image,
+        .subresourceRange = range,
+    };
+    vkCmdPipelineBarrier(cmd_a, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, 1, &barrier_a);
+    vkCmdCopyBufferToImage(cmd_a, upload.buffer, exported.image, VK_IMAGE_LAYOUT_GENERAL, 2, copy_regions);
+    r = vkEndCommandBuffer(cmd_a);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "vkEndCommandBuffer(A NV12) failed: %d\n", (int)r);
+        goto cleanup;
+    }
+
+    if (begin_command(cmd_b, "B NV12 record") != 0) {
+        goto cleanup;
+    }
+    VkImageMemoryBarrier barrier_b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = 0,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = imported.image,
+        .subresourceRange = range,
+    };
+    vkCmdPipelineBarrier(cmd_b, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, 1, &barrier_b);
+    vkCmdCopyImageToBuffer(cmd_b, imported.image, VK_IMAGE_LAYOUT_GENERAL, download.buffer, 2, copy_regions);
+    r = vkEndCommandBuffer(cmd_b);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "vkEndCommandBuffer(B NV12) failed: %d\n", (int)r);
+        goto cleanup;
+    }
+
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo submit_a = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = 0,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd_a,
+        .signalSemaphoreCount = use_semaphores ? 1u : 0u,
+        .pSignalSemaphores = use_semaphores ? &sem_a.semaphore : NULL,
+    };
+    VkSubmitInfo submit_b = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = use_semaphores ? 1u : 0u,
+        .pWaitSemaphores = use_semaphores ? &sem_b.semaphore : NULL,
+        .pWaitDstStageMask = use_semaphores ? &wait_stage : NULL,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd_b,
+    };
+    r = vkQueueSubmit(a->queue, 1, &submit_a, a->fence);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "vkQueueSubmit(A NV12) failed: %d\n", (int)r);
+        goto cleanup;
+    }
+    if (!use_semaphores) {
+        if (wait_fence(a->device, a->fence, "A NV12 upload") != 0) {
+            goto cleanup;
+        }
+    }
+    r = vkQueueSubmit(b->queue, 1, &submit_b, b->fence);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "vkQueueSubmit(B NV12) failed: %d\n", (int)r);
+        goto cleanup;
+    }
+    if (use_semaphores && wait_fence(a->device, a->fence, "A NV12 upload") != 0) {
+        goto cleanup;
+    }
+    if (wait_fence(b->device, b->fence, "B NV12 download") != 0) {
+        goto cleanup;
+    }
+
+    VkMappedMemoryRange invalidate_range = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+        .memory = download.memory,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
+    };
+    vkInvalidateMappedMemoryRanges(b->device, 1, &invalidate_range);
+    size_t mismatches = count_nv12_mismatches((const uint8_t *)download.mapped);
+    if (mismatches != 0) {
+        const uint8_t *got = (const uint8_t *)download.mapped;
+        fprintf(stderr,
+                "[%s] NV12 roundtrip mismatch: %zu byte(s); first Y bytes got=[%u,%u,%u,%u] "
+                "UV bytes got=[%u,%u,%u,%u]; modifier=0x%llx plane0(off=%llu size=%llu pitch=%llu) "
+                "plane1(off=%llu size=%llu pitch=%llu) alloc=%llu\n",
+                config_label, mismatches, got[0], got[1], got[2], got[3],
+                got[NV12_Y_SIZE], got[NV12_Y_SIZE + 1], got[NV12_Y_SIZE + 2], got[NV12_Y_SIZE + 3],
+                (unsigned long long)exported.drm_modifier,
+                (unsigned long long)exported.plane_layouts[0].offset,
+                (unsigned long long)exported.plane_layouts[0].size,
+                (unsigned long long)exported.plane_layouts[0].row_pitch,
+                (unsigned long long)exported.plane_layouts[1].offset,
+                (unsigned long long)exported.plane_layouts[1].size,
+                (unsigned long long)exported.plane_layouts[1].row_pitch,
+                (unsigned long long)exported.allocation_size);
+        goto cleanup;
+    }
+
+    printf("[ok] %s NV12: modifier=0x%llx planes=%u alloc=%llu "
+           "plane0(off=%llu size=%llu pitch=%llu) plane1(off=%llu size=%llu pitch=%llu) sync=%s\n",
+           config_label, (unsigned long long)exported.drm_modifier, exported.plane_count,
+           (unsigned long long)exported.allocation_size, (unsigned long long)exported.plane_layouts[0].offset,
+           (unsigned long long)exported.plane_layouts[0].size,
+           (unsigned long long)exported.plane_layouts[0].row_pitch,
+           (unsigned long long)exported.plane_layouts[1].offset,
+           (unsigned long long)exported.plane_layouts[1].size,
+           (unsigned long long)exported.plane_layouts[1].row_pitch,
+           use_semaphores ? "opaque-fd-semaphore" : "host-fence");
+    rc = 0;
+
+cleanup:
+    if (sem_fd >= 0) {
+        close(sem_fd);
+    }
+    if (image_fd >= 0) {
+        close(image_fd);
+    }
+    if (sem_a.semaphore != VK_NULL_HANDLE) {
+        vkshare_semaphore_destroy(a->share, &sem_a);
+    }
+    if (sem_b.semaphore != VK_NULL_HANDLE) {
+        vkshare_semaphore_destroy(b->share, &sem_b);
+    }
+    destroy_staging_buffer(b, &download);
+    destroy_staging_buffer(a, &upload);
+    if (rejected.image != VK_NULL_HANDLE || rejected.memory != VK_NULL_HANDLE) {
+        vkshare_image_destroy(b->share, &rejected);
+    }
+    if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
+        vkshare_image_destroy(b->share, &imported);
+    }
+    if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
+        vkshare_image_destroy(a->share, &exported);
+    }
+    return rc;
+}
+
+static int run_multiplane_suite(app_device_t *a, app_device_t *b,
+                                const vkshare_caps_t *caps_a, const vkshare_caps_t *caps_b) {
+    if (!caps_a->external_memory_fd || !caps_b->external_memory_fd ||
+        !caps_a->external_memory_dma_buf || !caps_b->external_memory_dma_buf ||
+        !caps_a->image_drm_format_modifier || !caps_b->image_drm_format_modifier) {
+        if (env_truthy("VKSHARE_REQUIRE_MULTIPLANE")) {
+            fprintf(stderr, "VKSHARE_REQUIRE_MULTIPLANE=1 but DMA-BUF/DRM-modifier interop is unavailable\n");
+            return 1;
+        }
+        printf("[skip] multi-plane NV12 test skipped: DMA-BUF/DRM-modifier interop unavailable\n");
+        return 0;
+    }
+
+    const VkExternalMemoryFeatureFlags both =
+        VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+    uint64_t modifiers[2] = {0, 0};
+    const char *labels[2] = {NULL, NULL};
+    int modifier_count = 0;
+
+    uint64_t tiled = 0;
+    if (vkshare_find_drm_modifier(a->share, NV12_FORMAT, NV12_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+                                  VK_FALSE, &tiled) == VK_SUCCESS) {
+        modifiers[modifier_count] = tiled;
+        labels[modifier_count] = tiled == VKSHARE_DRM_MODIFIER_LINEAR ? "multi-plane-linear" : "multi-plane-tiled";
+        ++modifier_count;
+    }
+    uint64_t linear = 0;
+    if (vkshare_find_drm_modifier(a->share, NV12_FORMAT, NV12_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+                                  VK_TRUE, &linear) == VK_SUCCESS) {
+        if (modifier_count == 0 || linear != modifiers[0]) {
+            modifiers[modifier_count] = linear;
+            labels[modifier_count] = "multi-plane-linear";
+            ++modifier_count;
+        }
+    }
+    if (modifier_count == 0) {
+        if (env_truthy("VKSHARE_REQUIRE_MULTIPLANE")) {
+            fprintf(stderr, "VKSHARE_REQUIRE_MULTIPLANE=1 but no NV12 DRM format modifier was found\n");
+            return 1;
+        }
+        printf("[skip] multi-plane NV12 test skipped: no NV12 DRM format modifier available\n");
+        return 0;
+    }
+
+    int use_semaphores = caps_a->semaphore_opaque_fd_export && caps_a->semaphore_opaque_fd_import &&
+                         caps_b->semaphore_opaque_fd_export && caps_b->semaphore_opaque_fd_import;
+    for (int i = 0; i < modifier_count; ++i) {
+        uint32_t modifier_planes = 0;
+        if (vkshare_query_drm_modifier_planes(a->share, NV12_FORMAT, modifiers[i], &modifier_planes) != VK_SUCCESS ||
+            modifier_planes != 2) {
+            fprintf(stderr, "[%s] vkshare_query_drm_modifier_planes failed: %s (planes=%u)\n", labels[i],
+                    vkshare_last_error(), modifier_planes);
+            return 1;
+        }
+        vkshare_image_info_t info = {
+            .width = NV12_WIDTH,
+            .height = NV12_HEIGHT,
+            .format = NV12_FORMAT,
+            .usage = NV12_USAGE,
+            .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            .drm_modifier = modifiers[i],
+            .handle_type = VKSHARE_HANDLE_DMA_BUF,
+            .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+            .flags = 0,
+            .plane_count = 0,
+        };
+        if (run_multiplane_roundtrip(a, b, &info, use_semaphores, labels[i]) != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--ipc-consumer") == 0) {
         return run_ipc_consumer(atoi(argv[2]));
@@ -3941,14 +4485,16 @@ int main(int argc, char **argv) {
         return run_buffer_ipc_consumer(atoi(argv[2]));
     }
     if (argc >= 2 && strcmp(argv[1], "--ipc") != 0 && strcmp(argv[1], "--ipc-buffer") != 0 &&
-        strcmp(argv[1], "--timeline") != 0 && strcmp(argv[1], "--sync-fd") != 0) {
-        fprintf(stderr, "usage: %s [--ipc | --ipc-buffer | --timeline | --sync-fd | --ipc-consumer <fd> | --ipc-buffer-consumer <fd>]\n", argv[0]);
+        strcmp(argv[1], "--timeline") != 0 && strcmp(argv[1], "--sync-fd") != 0 &&
+        strcmp(argv[1], "--multi-plane") != 0) {
+        fprintf(stderr, "usage: %s [--ipc | --ipc-buffer | --timeline | --sync-fd | --multi-plane | --ipc-consumer <fd> | --ipc-buffer-consumer <fd>]\n", argv[0]);
         return 2;
     }
     int ipc_only = argc >= 2 && strcmp(argv[1], "--ipc") == 0;
     int ipc_buffer_only = argc >= 2 && strcmp(argv[1], "--ipc-buffer") == 0;
     int timeline_only = argc >= 2 && strcmp(argv[1], "--timeline") == 0;
     int sync_fd_only = argc >= 2 && strcmp(argv[1], "--sync-fd") == 0;
+    int multiplane_only = argc >= 2 && strcmp(argv[1], "--multi-plane") == 0;
     setvbuf(stdout, NULL, _IONBF, 0);
     VkInstance instance = VK_NULL_HANDLE;
     app_device_t a = {0};
@@ -3992,6 +4538,18 @@ int main(int argc, char **argv) {
             goto cleanup;
         }
         printf("[skip] interop image tests skipped: VK_KHR_external_memory_fd not enabled\n");
+        rc = 0;
+        goto cleanup;
+    }
+
+    if (multiplane_only) {
+        if (run_multiplane_suite(&a, &b, &caps_a, &caps_b) != 0) {
+            goto cleanup;
+        }
+        if (check_validation_clean("vkshare_test --multi-plane") != 0) {
+            goto cleanup;
+        }
+        printf("vkshare multi-plane test PASSED\n");
         rc = 0;
         goto cleanup;
     }
@@ -4076,6 +4634,9 @@ int main(int argc, char **argv) {
             goto cleanup;
         }
     }
+    if (run_multiplane_suite(&a, &b, &caps_a, &caps_b) != 0) {
+        goto cleanup;
+    }
 
     if (use_semaphores) {
         if (run_pingpong(&a, &b, &configs[0], 0) != 0) {
@@ -4118,48 +4679,54 @@ int main(int argc, char **argv) {
     /* Loud error paths. */
     {
         if (caps_a.image_drm_format_modifier && caps_a.external_memory_dma_buf) {
-            VkDrmFormatModifierPropertiesListEXT modifier_list = {
-                .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
-            };
-            VkFormatProperties2 format_properties = {
-                .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-                .pNext = &modifier_list,
-            };
-            vkGetPhysicalDeviceFormatProperties2(physical_device, TEST_FORMAT, &format_properties);
-            uint32_t modifier_count = modifier_list.drmFormatModifierCount;
-            if (modifier_count > 0) {
-                VkDrmFormatModifierPropertiesEXT *modifiers =
-                    (VkDrmFormatModifierPropertiesEXT *)calloc(modifier_count, sizeof(*modifiers));
-                if (modifiers) {
-                    modifier_list.drmFormatModifierCount = modifier_count;
-                    modifier_list.pDrmFormatModifierProperties = modifiers;
-                    memset(&format_properties, 0, sizeof(format_properties));
-                    format_properties.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2;
-                    format_properties.pNext = &modifier_list;
-                    vkGetPhysicalDeviceFormatProperties2(physical_device, TEST_FORMAT, &format_properties);
-                    for (uint32_t i = 0; i < modifier_list.drmFormatModifierCount; ++i) {
-                        if (modifiers[i].drmFormatModifierPlaneCount <= 1) {
-                            continue;
-                        }
-                        vkshare_image_info_t multi_info = base_info;
-                        multi_info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
-                        multi_info.drm_modifier = modifiers[i].drmFormatModifier;
-                        vkshare_image_t bad_image = {0};
-                        int bad_fd = -1;
-                        VkResult br = vkshare_export_image(a.share, &multi_info, &bad_image, &bad_fd);
-                        if (br != VK_ERROR_FORMAT_NOT_SUPPORTED || vkshare_last_error()[0] == '\0') {
-                            fprintf(stderr, "expected multi-plane DRM modifier export to fail loudly\n");
-                            free(modifiers);
-                            goto cleanup;
-                        }
-                        if (bad_fd >= 0) {
-                            close(bad_fd);
-                        }
-                        printf("[ok] multi-plane DRM modifier rejected\n");
-                        break;
+            const VkExternalMemoryFeatureFlags both =
+                VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+            uint64_t nv12_modifier = 0;
+            if (vkshare_find_drm_modifier(a.share, NV12_FORMAT, NV12_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+                                          VK_FALSE, &nv12_modifier) == VK_SUCCESS) {
+                vkshare_image_info_t disjoint = {
+                    .width = NV12_WIDTH,
+                    .height = NV12_HEIGHT,
+                    .format = NV12_FORMAT,
+                    .usage = NV12_USAGE,
+                    .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                    .drm_modifier = nv12_modifier,
+                    .handle_type = VKSHARE_HANDLE_DMA_BUF,
+                    .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+                    .flags = VK_IMAGE_CREATE_DISJOINT_BIT,
+                    .plane_count = 0,
+                };
+                vkshare_image_t bad_image = {0};
+                int bad_fd = -1;
+                VkResult br = vkshare_export_image(a.share, &disjoint, &bad_image, &bad_fd);
+                if (br != VK_ERROR_FEATURE_NOT_PRESENT || vkshare_last_error()[0] == '\0') {
+                    fprintf(stderr, "expected disjoint multi-plane export to fail loudly\n");
+                    if (bad_fd >= 0) {
+                        close(bad_fd);
                     }
-                    free(modifiers);
+                    goto cleanup;
                 }
+                if (bad_fd >= 0) {
+                    close(bad_fd);
+                }
+                printf("[ok] disjoint multi-plane image rejected\n");
+            }
+            vkshare_image_info_t too_many = base_info;
+            too_many.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+            too_many.drm_modifier = VKSHARE_DRM_MODIFIER_LINEAR;
+            too_many.plane_count = VKSHARE_MAX_IMAGE_PLANES + 1u;
+            VkExternalMemoryFeatureFlags features = 0;
+            if (vkshare_query_image_support(a.share, &too_many, &features) == VK_SUCCESS ||
+                vkshare_last_error()[0] == '\0') {
+                fprintf(stderr, "expected plane_count > VKSHARE_MAX_IMAGE_PLANES to fail loudly\n");
+                goto cleanup;
+            }
+            uint32_t query_planes = 0;
+            if (vkshare_query_drm_modifier_planes(a.share, TEST_FORMAT, VKSHARE_DRM_MODIFIER_AUTO,
+                                                  &query_planes) == VK_SUCCESS ||
+                vkshare_last_error()[0] == '\0') {
+                fprintf(stderr, "expected AUTO modifier plane query to fail loudly\n");
+                goto cleanup;
             }
         }
 

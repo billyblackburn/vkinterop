@@ -671,6 +671,11 @@ int main(void) {
         if (vk_format == VK_FORMAT_UNDEFINED) {
             continue;
         }
+        uint32_t modifier_planes = 0;
+        if (vkshare_query_drm_modifier_planes(share, vk_format, state.pairs[i].modifier, &modifier_planes) != VK_SUCCESS ||
+            modifier_planes != 1) {
+            continue;
+        }
         vkshare_image_info_t info = {
             .width = DEMO_WIDTH,
             .height = DEMO_HEIGHT,

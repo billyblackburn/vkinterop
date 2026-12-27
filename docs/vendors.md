@@ -8,7 +8,7 @@ subsystem adapter sits on top as an optional, CMake-gated example under [`exampl
 | Handle type | What it crosses | Requirements & quirks |
 | --- | --- | --- |
 | **`OPAQUE_FD`** | Same-GPU, same-driver cross-API zero-copy (CUDA, ROCm/HIP, `GL_EXT_memory_object_fd`, binary & timeline semaphores) | Both sides **must** match the exact 16-byte `deviceUUID` (`VkPhysicalDeviceIDProperties.deviceUUID`). Never call `vkGetMemoryFdPropertiesKHR` on `OPAQUE_FD` (forbidden by Vulkan spec). |
-| **`DMA_BUF`** | Different drivers and Linux kernel subsystems (Wayland, GBM, PipeWire, Intel Level Zero, cross-GPU PRIME where supported) | Uses `VK_EXT_external_memory_dma_buf`; images on RADV also need `VK_EXT_image_drm_format_modifier`. Always validate plane count (`1` in v0.1) and DRM fourcc/modifier compatibility. |
+| **`DMA_BUF`** | Different drivers and Linux kernel subsystems (Wayland, GBM, PipeWire, Intel Level Zero, cross-GPU PRIME where supported) | Uses `VK_EXT_external_memory_dma_buf`; images on RADV also need `VK_EXT_image_drm_format_modifier`. Always validate plane count (`1..4` in v0.2; NV12 = 2; query with `vkshare_query_drm_modifier_planes`) and DRM fourcc/modifier compatibility. |
 | **`SYNC_FD`** | Explicit one-shot binary `sync_file` fences across Linux compositors, PipeWire, and Intel Level Zero | Uses `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` via `vkshare_create_semaphore` + `vkshare_export_sync_fd` (after `vkQueueSubmit`) and temporary import (`VK_SEMAPHORE_IMPORT_TEMPORARY_BIT`). Accepts `fd == -1` (already signaled) and supports `poll()`. Binary only; rejected for memory handles. Verified on AMD RADV, NVIDIA (RTX 3070, `615.71.09`), and Mesa Lavapipe. |
 
 ## Adapter contract matrix
