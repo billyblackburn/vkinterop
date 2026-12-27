@@ -83,7 +83,7 @@ full FD-ownership, UUID-matching, and synchronization guide:
 | **AMD ROCm / HIP** *(+ PyTorch ROCm)* | [`examples/vkshare_hip_demo.c`](examples/vkshare_hip_demo.c) | `OPAQUE_FD` buffer + timeline `OPAQUE_FD` | Compile-verified (ROCm 7.2.4, `-Wall -Wextra`); PCI BDF fallback for RADV; runtime pending supported ROCm dGPU |
 | **Intel Level Zero / SYCL** | [`examples/vkshare_l0_demo.c`](examples/vkshare_l0_demo.c) | `DMA_BUF` buffer (host fence today; `SYNC_FD` available in `libvkshare`) | Compile-verified (Level Zero 1.37.0, `-Wall -Wextra`); runtime pending Intel GPU |
 
-> **End-to-end Python pipelines:** For real-world Python workflows built on vendored `vkshare` (Vulkan FFT/filters → CUDA/PyTorch/CuPy `__cuda_array_interface__` → EGL/OpenGL textures), see [`pahoehoe/examples/integrations/`](https://github.com/billyblackburn/pahoehoe/tree/main/examples/integrations).
+> **End-to-end Python pipelines:** For real-world Python workflows built on vendored `vkshare` (Vulkan compute → CUDA/PyTorch/CuPy `__cuda_array_interface__` → EGL/OpenGL textures), see [`pahoehoe/examples/integrations/`](https://github.com/billyblackburn/pahoehoe/tree/main/examples/integrations).
 
 ## Requirements
 
