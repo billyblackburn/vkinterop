@@ -1,10 +1,10 @@
 /*
- * vkshare_cuda_demo.c — Bidirectional zero-copy Vulkan <-> CUDA buffer and
- * timeline semaphore interop using vkshare + CUDA Driver API.
+ * vkinterop_cuda_demo.c — Bidirectional zero-copy Vulkan <-> CUDA buffer and
+ * timeline semaphore interop using vkinterop + CUDA Driver API.
  *
  * Flow (zero CPU bounce of shared memory):
- *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) via vkshare_export_buffer()
- *      and a timeline VkSemaphore (OPAQUE_FD) via vkshare_export_semaphore().
+ *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) via vkinterop_export_buffer()
+ *      and a timeline VkSemaphore (OPAQUE_FD) via vkinterop_export_semaphore().
  *   2. CUDA Driver API matches the exact GPU by UUID and imports both handles
  *      via cuImportExternalMemory() and cuImportExternalSemaphore().
  *   3. Pass 1 (Vulkan -> CUDA): Vulkan writes a pattern into the shared buffer
@@ -14,7 +14,7 @@
  *      same shared GPU buffer and signals timeline=2; Vulkan waits on timeline=2
  *      on the GPU and verifies every word matches bit-for-bit.
  */
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <cuda.h>
 #include <vulkan/vulkan.h>
@@ -128,10 +128,10 @@ int main(void) {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queue_family = UINT32_MAX;
-    vkshare_device_t *share = NULL;
+    vkinterop_device_t *share = NULL;
 
-    vkshare_buffer_t shared_buf = {0};
-    vkshare_semaphore_t shared_sem = {0};
+    vkinterop_buffer_t shared_buf = {0};
+    vkinterop_semaphore_t shared_sem = {0};
     int buf_fd = -1;
     int sem_fd = -1;
 
@@ -163,8 +163,8 @@ int main(void) {
 
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare-cuda-demo",
-        .pEngineName = "vkshare",
+        .pApplicationName = "vkinterop-cuda-demo",
+        .pEngineName = "vkinterop",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo ici = {
@@ -284,38 +284,38 @@ int main(void) {
     }
     vkGetDeviceQueue(device, queue_family, 0, &queue);
 
-    if (vkshare_device_create(instance, phys, device, &share) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create failed: %s\n", vkshare_last_error());
+    if (vkinterop_device_create(instance, phys, device, &share) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_device_create failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
-    /* Export VkBuffer + timeline VkSemaphore via vkshare (OPAQUE_FD). */
-    vkshare_buffer_info_t binfo = {
+    /* Export VkBuffer + timeline VkSemaphore via vkinterop (OPAQUE_FD). */
+    vkinterop_buffer_info_t binfo = {
         .size = DEMO_BUF_BYTES,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = 0,
     };
-    if (vkshare_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_buffer failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_buffer failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
-    printf("[info] vkshare exported VkBuffer: size=%llu alloc=%llu dedicated=%u fd=%d\n",
+    printf("[info] vkinterop exported VkBuffer: size=%llu alloc=%llu dedicated=%u fd=%d\n",
            (unsigned long long)shared_buf.size,
            (unsigned long long)shared_buf.allocation_size,
            shared_buf.dedicated_allocation,
            buf_fd);
 
-    vkshare_semaphore_info_t sinfo = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t sinfo = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = VK_TRUE,
         .initial_value = 0,
     };
-    if (vkshare_export_semaphore(share, &sinfo, &shared_sem, &sem_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_semaphore failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_semaphore(share, &sinfo, &shared_sem, &sem_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_semaphore failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
@@ -516,7 +516,7 @@ int main(void) {
         goto cleanup;
     }
     printf("[ok] Pass 2 (CUDA -> Vulkan): %u words verified bit-for-bit via timeline=2\n", DEMO_NUM_WORDS);
-    printf("vkshare CUDA zero-copy interop PASSED\n");
+    printf("vkinterop CUDA zero-copy interop PASSED\n");
     rc = 0;
 
 cleanup:
@@ -543,11 +543,11 @@ cleanup:
         if (down_mem != VK_NULL_HANDLE) vkFreeMemory(device, down_mem, NULL);
     }
     if (share) {
-        if (shared_sem.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(share, &shared_sem);
+        if (shared_sem.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(share, &shared_sem);
         if (shared_buf.buffer != VK_NULL_HANDLE || shared_buf.memory != VK_NULL_HANDLE) {
-            vkshare_buffer_destroy(share, &shared_buf);
+            vkinterop_buffer_destroy(share, &shared_buf);
         }
-        vkshare_device_destroy(share);
+        vkinterop_device_destroy(share);
     }
     if (device != VK_NULL_HANDLE) vkDestroyDevice(device, NULL);
     if (instance != VK_NULL_HANDLE) vkDestroyInstance(instance, NULL);

@@ -1,5 +1,5 @@
 /*
- * vkshare_l0_demo.c — Intel Level Zero zero-copy Vulkan <-> Level Zero DMA-BUF
+ * vkinterop_l0_demo.c — Intel Level Zero zero-copy Vulkan <-> Level Zero DMA-BUF
  * buffer interop scaffold.
  *
  * Built automatically when <level_zero/ze_api.h> and libze_loader are present
@@ -9,7 +9,7 @@
  * Intel Arc / Data Center GPU Max host (DMA_BUF, 16-byte device UUID match).
  *
  * Flow:
- *   1. Vulkan exports a 64 KiB VkBuffer via vkshare_export_buffer(VKSHARE_HANDLE_DMA_BUF).
+ *   1. Vulkan exports a 64 KiB VkBuffer via vkinterop_export_buffer(VKINTEROP_HANDLE_DMA_BUF).
  *   2. Level Zero imports the DMA-BUF fd via zeMemAllocDevice with a chained
  *      ze_external_memory_import_fd_t (ZE_EXTERNAL_MEMORY_TYPE_FLAG_DMA_BUF).
  *   3. Pass 1 (Vulkan -> Level Zero): Vulkan writes pattern A and waits on its fence;
@@ -18,10 +18,10 @@
  *      command queue; Vulkan reads back and verifies bit-for-bit.
  *
  * Note: This demo currently uses host fences for cross-API ordering; optional
- * one-shot binary SYNC_FD semaphores are now available in libvkshare via
- * vkshare_export_sync_fd() / vkshare_import_sync_fd().
+ * one-shot binary SYNC_FD semaphores are now available in libvkinterop via
+ * vkinterop_export_sync_fd() / vkinterop_import_sync_fd().
  */
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <level_zero/ze_api.h>
 #include <vulkan/vulkan.h>
@@ -130,8 +130,8 @@ int main(void) {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queue_family = UINT32_MAX;
-    vkshare_device_t *share = NULL;
-    vkshare_buffer_t shared_buf = {0};
+    vkinterop_device_t *share = NULL;
+    vkinterop_buffer_t shared_buf = {0};
     int buf_fd = -1;
 
     VkBuffer up_buf = VK_NULL_HANDLE, down_buf = VK_NULL_HANDLE;
@@ -156,7 +156,7 @@ int main(void) {
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare_l0_demo",
+        .pApplicationName = "vkinterop_l0_demo",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo ici = {
@@ -250,20 +250,20 @@ int main(void) {
     }
     vkGetDeviceQueue(device, queue_family, 0, &queue);
 
-    if (vkshare_device_create(instance, phys, device, &share) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create failed: %s\n", vkshare_last_error());
+    if (vkinterop_device_create(instance, phys, device, &share) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_device_create failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
-    vkshare_buffer_info_t binfo = {
+    vkinterop_buffer_info_t binfo = {
         .size = DEMO_BUF_BYTES,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .handle_type = VKSHARE_HANDLE_DMA_BUF,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
     };
-    if (vkshare_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_buffer (DMA_BUF) failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_buffer (DMA_BUF) failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
@@ -388,7 +388,7 @@ int main(void) {
         }
     }
     printf("[ok] Pass 2 (Level Zero -> Vulkan): %u words verified bit-for-bit\n", DEMO_NUM_WORDS);
-    printf("vkshare Level Zero DMA-BUF zero-copy interop demo PASSED\n");
+    printf("vkinterop Level Zero DMA-BUF zero-copy interop demo PASSED\n");
     rc = 0;
 
 cleanup:
@@ -408,8 +408,8 @@ cleanup:
     if (down_buf) vkDestroyBuffer(device, down_buf, NULL);
     if (down_mem) vkFreeMemory(device, down_mem, NULL);
     if (share) {
-        vkshare_buffer_destroy(share, &shared_buf);
-        vkshare_device_destroy(share);
+        vkinterop_buffer_destroy(share, &shared_buf);
+        vkinterop_device_destroy(share);
     }
     if (device) vkDestroyDevice(device, NULL);
     if (instance) vkDestroyInstance(instance, NULL);

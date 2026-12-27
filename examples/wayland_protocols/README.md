@@ -1,4 +1,4 @@
-Generated Wayland protocol bindings used by `examples/vkshare_wayland_demo.c`.
+Generated Wayland protocol bindings used by `examples/vkinterop_wayland_demo.c`.
 
 Generated with `wayland-scanner 1.25.0` from the Wayland protocol XML files
 (`xdg-shell` and `linux-dmabuf-unstable-v1`, MIT licensed):

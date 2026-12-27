@@ -1,11 +1,11 @@
 /*
- * vkshare_gl_demo.c — Bidirectional zero-copy Vulkan <-> OpenGL/EGL buffer and
- * binary semaphore interop using vkshare + GL_EXT_memory_object_fd / GL_EXT_semaphore_fd.
+ * vkinterop_gl_demo.c — Bidirectional zero-copy Vulkan <-> OpenGL/EGL buffer and
+ * binary semaphore interop using vkinterop + GL_EXT_memory_object_fd / GL_EXT_semaphore_fd.
  *
  * Uses headless EGL_PLATFORM_SURFACELESS_MESA when available and matches the
  * exact 16-byte GPU deviceUUID. Skips cleanly (exit 0) if headless EGL, the GL
  * external-memory extensions, or a matching GPU UUID are unavailable; set
- * VKSHARE_REQUIRE_GL=1 to turn a skip into a failure.
+ * VKINTEROP_REQUIRE_GL=1 to turn a skip into a failure.
  *
  * Flow:
  *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) and two binary VkSemaphores
@@ -18,7 +18,7 @@
  *      signals sem_gl_to_vk; Vulkan waits on sem_gl_to_vk and verifies bit-for-bit.
  */
 #include "egl_gl_abi.h"
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <vulkan/vulkan.h>
 
@@ -128,7 +128,7 @@ static int create_staging(VkDevice dev,
 }
 
 int main(void) {
-    int require_gl = env_true("VKSHARE_REQUIRE_GL");
+    int require_gl = env_true("VKINTEROP_REQUIRE_GL");
     int rc = require_gl ? 1 : 0;
 
     EGLDisplay egl_dpy = EGL_NO_DISPLAY;
@@ -140,10 +140,10 @@ int main(void) {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queue_family = UINT32_MAX;
-    vkshare_device_t *share = NULL;
-    vkshare_buffer_t shared_buf = {0};
-    vkshare_semaphore_t sem_vk_to_gl = {0};
-    vkshare_semaphore_t sem_gl_to_vk = {0};
+    vkinterop_device_t *share = NULL;
+    vkinterop_buffer_t shared_buf = {0};
+    vkinterop_semaphore_t sem_vk_to_gl = {0};
+    vkinterop_semaphore_t sem_gl_to_vk = {0};
     int buf_fd = -1;
     int sem_v2g_fd = -1;
     int sem_g2v_fd = -1;
@@ -273,7 +273,7 @@ int main(void) {
     /* 2. Create Vulkan instance & pick physical device matching GL_DEVICE_UUID_EXT. */
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare_gl_demo",
+        .pApplicationName = "vkinterop_gl_demo",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo ici = {
@@ -365,40 +365,40 @@ int main(void) {
     }
     vkGetDeviceQueue(device, queue_family, 0, &queue);
 
-    if (vkshare_device_create(instance, phys, device, &share) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create failed: %s\n", vkshare_last_error());
+    if (vkinterop_device_create(instance, phys, device, &share) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_device_create failed: %s\n", vkinterop_last_error());
         rc = 1;
         goto cleanup;
     }
-    vkshare_caps_t caps = {0};
-    vkshare_device_caps(share, &caps);
+    vkinterop_caps_t caps = {0};
+    vkinterop_device_caps(share, &caps);
     if (!caps.opaque_fd_buffer_export || !caps.semaphore_opaque_fd_export) {
         printf("[skip] Vulkan device lacks OPAQUE_FD buffer/semaphore export (buf=%u sem=%u)\n",
                caps.opaque_fd_buffer_export, caps.semaphore_opaque_fd_export);
         goto cleanup;
     }
 
-    /* 3. Export 64 KiB VkBuffer + two binary VkSemaphores via vkshare (OPAQUE_FD). */
+    /* 3. Export 64 KiB VkBuffer + two binary VkSemaphores via vkinterop (OPAQUE_FD). */
     rc = 1;
-    vkshare_buffer_info_t binfo = {
+    vkinterop_buffer_info_t binfo = {
         .size = DEMO_BUF_BYTES,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
     };
-    if (vkshare_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_buffer failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_buffer failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
-    vkshare_semaphore_info_t sinfo = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t sinfo = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = VK_FALSE,
     };
-    if (vkshare_export_semaphore(share, &sinfo, &sem_vk_to_gl, &sem_v2g_fd) != VK_SUCCESS ||
-        vkshare_export_semaphore(share, &sinfo, &sem_gl_to_vk, &sem_g2v_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_semaphore (binary) failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_semaphore(share, &sinfo, &sem_vk_to_gl, &sem_v2g_fd) != VK_SUCCESS ||
+        vkinterop_export_semaphore(share, &sinfo, &sem_gl_to_vk, &sem_g2v_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_semaphore (binary) failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
@@ -573,7 +573,7 @@ int main(void) {
         goto cleanup;
     }
     printf("[ok] Pass 2 (OpenGL -> Vulkan): %u words verified bit-for-bit\n", DEMO_NUM_WORDS);
-    printf("vkshare OpenGL/EGL zero-copy interop demo PASSED\n");
+    printf("vkinterop OpenGL/EGL zero-copy interop demo PASSED\n");
     rc = 0;
 
 cleanup:
@@ -601,10 +601,10 @@ cleanup:
     if (down_buf) vkDestroyBuffer(device, down_buf, NULL);
     if (down_mem) vkFreeMemory(device, down_mem, NULL);
     if (share) {
-        vkshare_semaphore_destroy(share, &sem_vk_to_gl);
-        vkshare_semaphore_destroy(share, &sem_gl_to_vk);
-        vkshare_buffer_destroy(share, &shared_buf);
-        vkshare_device_destroy(share);
+        vkinterop_semaphore_destroy(share, &sem_vk_to_gl);
+        vkinterop_semaphore_destroy(share, &sem_gl_to_vk);
+        vkinterop_buffer_destroy(share, &shared_buf);
+        vkinterop_device_destroy(share);
     }
     if (device) vkDestroyDevice(device, NULL);
     if (instance) vkDestroyInstance(instance, NULL);

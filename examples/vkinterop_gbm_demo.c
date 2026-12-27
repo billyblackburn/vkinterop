@@ -1,16 +1,16 @@
 /*
- * vkshare_gbm_demo — real GBM DMA-BUF producer imported into an app-owned
- * Vulkan device through vkshare.
+ * vkinterop_gbm_demo — real GBM DMA-BUF producer imported into an app-owned
+ * Vulkan device through vkinterop.
  *
  * Allocates a headless GBM BO on a DRM render node, imports its DMA-BUF fd
  * into Vulkan using VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT and
- * vkshare_import_image(), writes a test pattern through Vulkan, reads it back,
+ * vkinterop_import_image(), writes a test pattern through Vulkan, reads it back,
  * and verifies the bytes. Skips cleanly when no DRM render node is available.
  *
  * Linux only; requires libgbm at runtime. The minimal GBM declarations below
  * avoid a build-time libgbm header dependency.
  */
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,7 +33,7 @@ static int env_truthy(const char *name) {
 }
 
 static int open_render_node(char *path_out, size_t path_size) {
-    const char *override = getenv("VKSHARE_DRM_RENDER_NODE");
+    const char *override = getenv("VKINTEROP_DRM_RENDER_NODE");
     if (override && override[0]) {
         int fd = open(override, O_RDWR | O_CLOEXEC);
         if (fd >= 0) {
@@ -78,7 +78,7 @@ int main(void) {
     char render_path[64];
     int drm_fd = open_render_node(render_path, sizeof(render_path));
     if (drm_fd < 0) {
-        if (env_truthy("VKSHARE_REQUIRE_GBM")) {
+        if (env_truthy("VKINTEROP_REQUIRE_GBM")) {
             fprintf(stderr, "GBM demo: no DRM render node available\n");
             return 1;
         }
@@ -98,8 +98,8 @@ int main(void) {
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     void *staging_mapped = NULL;
-    vkshare_device_t *share = NULL;
-    vkshare_image_t imported = {0};
+    vkinterop_device_t *share = NULL;
+    vkinterop_image_t imported = {0};
     int dma_fd = -1;
 
     gbm = gbm_create_device(drm_fd);
@@ -110,7 +110,7 @@ int main(void) {
 
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare-gbm-demo",
+        .pApplicationName = "vkinterop-gbm-demo",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo instance_info = {
@@ -181,7 +181,7 @@ int main(void) {
     }
     free(ext_props);
     if (enabled_count != 3) {
-        if (env_truthy("VKSHARE_REQUIRE_GBM")) {
+        if (env_truthy("VKINTEROP_REQUIRE_GBM")) {
             fprintf(stderr, "GPU/driver lacks one of external_memory_fd, dma_buf, image_drm_format_modifier\n");
             goto cleanup;
         }
@@ -211,28 +211,28 @@ int main(void) {
     }
     vkGetDeviceQueue(device, queue_family, 0, &queue);
 
-    r = vkshare_device_create(instance, physical_device, device, &share);
+    r = vkinterop_device_create(instance, physical_device, device, &share);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "vkinterop_device_create failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
-    vkshare_caps_t caps;
-    vkshare_device_caps(share, &caps);
+    vkinterop_caps_t caps;
+    vkinterop_device_caps(share, &caps);
     if (!caps.external_memory_fd || !caps.external_memory_dma_buf || !caps.image_drm_format_modifier) {
-        if (env_truthy("VKSHARE_REQUIRE_GBM")) {
-            fprintf(stderr, "vkshare caps do not expose DMA-BUF + DRM modifier import on this device\n");
+        if (env_truthy("VKINTEROP_REQUIRE_GBM")) {
+            fprintf(stderr, "vkinterop caps do not expose DMA-BUF + DRM modifier import on this device\n");
             goto cleanup;
         }
-        printf("[skip] GBM demo skipped: vkshare caps lack DMA-BUF/DRM-modifier import\n");
+        printf("[skip] GBM demo skipped: vkinterop caps lack DMA-BUF/DRM-modifier import\n");
         rc = 0;
         goto cleanup;
     }
 
     uint64_t modifier = 0;
-    r = vkshare_find_drm_modifier(share, DEMO_FORMAT, DEMO_USAGE, VKSHARE_HANDLE_DMA_BUF,
+    r = vkinterop_find_drm_modifier(share, DEMO_FORMAT, DEMO_USAGE, VKINTEROP_HANDLE_DMA_BUF,
                                   VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_TRUE, &modifier);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_find_drm_modifier failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "vkinterop_find_drm_modifier failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
     printf("[info] GBM allocation format=ABGR8888 modifier=0x%llx\n", (unsigned long long)modifier);
@@ -242,7 +242,7 @@ int main(void) {
         bo = gbm_bo_create_with_modifiers2(gbm, DEMO_WIDTH, DEMO_HEIGHT, DRM_FORMAT_ABGR8888, &modifier, 1, 0);
     }
     if (!bo) {
-        if (env_truthy("VKSHARE_REQUIRE_GBM")) {
+        if (env_truthy("VKINTEROP_REQUIRE_GBM")) {
             fprintf(stderr, "could not allocate a GBM BO with DMA-BUF modifiers\n");
             goto cleanup;
         }
@@ -260,22 +260,22 @@ int main(void) {
     printf("[info] GBM BO exported fd=%d stride=%u modifier=0x%llx\n", dma_fd, bo_stride,
            (unsigned long long)bo_modifier);
 
-    vkshare_image_info_t info = {
+    vkinterop_image_info_t info = {
         .width = DEMO_WIDTH,
         .height = DEMO_HEIGHT,
         .format = DEMO_FORMAT,
         .usage = DEMO_USAGE,
         .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
         .drm_modifier = bo_modifier,
-        .handle_type = VKSHARE_HANDLE_DMA_BUF,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = 0,
     };
-    r = vkshare_import_image(share, &info, dma_fd, &imported);
+    r = vkinterop_import_image(share, &info, dma_fd, &imported);
     close(dma_fd);
     dma_fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_import_image(GBM fd) failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "vkinterop_import_image(GBM fd) failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (imported.row_pitch != bo_stride) {
@@ -429,7 +429,7 @@ int main(void) {
         fprintf(stderr, "GBM-backed image roundtrip mismatch: %zu pixel(s)\n", mismatches);
         goto cleanup;
     }
-    printf("[ok] GBM DMA-BUF -> vkshare_import_image -> Vulkan roundtrip (%ux%u, stride=%u, modifier=0x%llx)\n",
+    printf("[ok] GBM DMA-BUF -> vkinterop_import_image -> Vulkan roundtrip (%ux%u, stride=%u, modifier=0x%llx)\n",
            DEMO_WIDTH, DEMO_HEIGHT, bo_stride, (unsigned long long)bo_modifier);
     rc = 0;
 
@@ -450,10 +450,10 @@ cleanup:
         vkDestroyCommandPool(device, command_pool, NULL);
     }
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(share, &imported);
+        vkinterop_image_destroy(share, &imported);
     }
     if (share) {
-        vkshare_device_destroy(share);
+        vkinterop_device_destroy(share);
     }
     if (device) {
         vkDestroyDevice(device, NULL);

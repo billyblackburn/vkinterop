@@ -2,8 +2,8 @@
  * Minimal libgbm ABI declarations for the examples (Linux).
  * Avoids a build-time dependency on libgbm headers; link against libgbm.so.1.
  */
-#ifndef VKSHARE_GBM_ABI_H
-#define VKSHARE_GBM_ABI_H
+#ifndef VKINTEROP_GBM_ABI_H
+#define VKINTEROP_GBM_ABI_H
 
 #include <stdint.h>
 
@@ -37,4 +37,4 @@ void gbm_bo_destroy(struct gbm_bo *bo);
 }
 #endif
 
-#endif /* VKSHARE_GBM_ABI_H */
+#endif /* VKINTEROP_GBM_ABI_H */

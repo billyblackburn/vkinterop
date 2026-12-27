@@ -1,5 +1,5 @@
 /*
- * Headless end-to-end test for vkshare.
+ * Headless end-to-end test for vkinterop.
  *
  * Creates two logical VkDevices on the first suitable physical device, then:
  *   - exports a shareable image from device A and imports it on device B
@@ -8,10 +8,10 @@
  *   - verifies capability queries and loud error paths
  *
  * Works on native GPUs (RADV/NVIDIA) and Mesa Lavapipe. Set
- * VKSHARE_REQUIRE_INTEROP=1 to fail instead of skipping when no shareable
+ * VKINTEROP_REQUIRE_INTEROP=1 to fail instead of skipping when no shareable
  * image configuration is available.
  */
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -72,7 +72,7 @@ typedef struct app_device {
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
     VkFence fence;
-    vkshare_device_t *share;
+    vkinterop_device_t *share;
 } app_device_t;
 
 typedef struct staging_buffer {
@@ -313,8 +313,8 @@ static int has_instance_extension(const char *layer_name, const char *name) {
 static int create_instance(VkInstance *out_instance) {
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare-test",
-        .pEngineName = "vkshare",
+        .pApplicationName = "vkinterop-test",
+        .pEngineName = "vkinterop",
         .apiVersion = VK_API_VERSION_1_2,
     };
     const char *layers[1];
@@ -327,7 +327,7 @@ static int create_instance(VkInstance *out_instance) {
     VkValidationFeatureEnableEXT enabled_features[1] = {
         VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT,
     };
-    if (env_truthy("VKSHARE_VALIDATION")) {
+    if (env_truthy("VKINTEROP_VALIDATION")) {
         const char *wanted = "VK_LAYER_KHRONOS_validation";
         uint32_t available = 0;
         if (vkEnumerateInstanceLayerProperties(&available, NULL) == VK_SUCCESS) {
@@ -346,12 +346,12 @@ static int create_instance(VkInstance *out_instance) {
             }
         }
         if (layer_count == 0) {
-            fprintf(stderr, "VKSHARE_VALIDATION=1 but %s is not available (set VK_ADD_LAYER_PATH)\n", wanted);
+            fprintf(stderr, "VKINTEROP_VALIDATION=1 but %s is not available (set VK_ADD_LAYER_PATH)\n", wanted);
             return 1;
         }
         if (!has_instance_extension(wanted, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) ||
             !has_instance_extension(wanted, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
-            fprintf(stderr, "VKSHARE_VALIDATION=1 but validation-features/debug-utils instance extensions are missing\n");
+            fprintf(stderr, "VKINTEROP_VALIDATION=1 but validation-features/debug-utils instance extensions are missing\n");
             return 1;
         }
         extensions[extension_count++] = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
@@ -593,10 +593,10 @@ static int create_app_device(VkInstance instance, VkPhysicalDevice physical_devi
         fprintf(stderr, "vkCreateFence (%s) failed: %d\n", label, (int)r);
         return 1;
     }
-    r = vkshare_device_create(instance, physical_device, out->device, &out->share);
+    r = vkinterop_device_create(instance, physical_device, out->device, &out->share);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create (%s) failed: %d (%s)\n", label, (int)r,
-                vkshare_last_error());
+        fprintf(stderr, "vkinterop_device_create (%s) failed: %d (%s)\n", label, (int)r,
+                vkinterop_last_error());
         return 1;
     }
     return 0;
@@ -604,7 +604,7 @@ static int create_app_device(VkInstance instance, VkPhysicalDevice physical_devi
 
 static void destroy_app_device(app_device_t *app) {
     if (app->share) {
-        vkshare_device_destroy(app->share);
+        vkinterop_device_destroy(app->share);
         app->share = NULL;
     }
     if (app->device != VK_NULL_HANDLE) {
@@ -619,8 +619,8 @@ static void destroy_app_device(app_device_t *app) {
     memset(app, 0, sizeof(*app));
 }
 
-static void build_import_info(vkshare_image_info_t *import_info, const vkshare_image_info_t *config,
-                              const vkshare_image_t *exported) {
+static void build_import_info(vkinterop_image_info_t *import_info, const vkinterop_image_info_t *config,
+                              const vkinterop_image_t *exported) {
     *import_info = *config;
     if (import_info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
         import_info->drm_modifier = exported->drm_modifier;
@@ -632,22 +632,22 @@ static void build_import_info(vkshare_image_info_t *import_info, const vkshare_i
 }
 
 static int run_image_roundtrip(app_device_t *a, app_device_t *b,
-                               const vkshare_image_info_t *export_info, int use_semaphores,
+                               const vkinterop_image_info_t *export_info, int use_semaphores,
                                const char *config_label) {
     int rc = 1;
-    vkshare_image_t exported = {0};
-    vkshare_image_t imported = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_image_t imported = {0};
     staging_buffer_t upload = {0};
     staging_buffer_t download = {0};
-    vkshare_semaphore_t sem_a = {0};
-    vkshare_semaphore_t sem_b = {0};
+    vkinterop_semaphore_t sem_a = {0};
+    vkinterop_semaphore_t sem_b = {0};
     int image_fd = -1;
     int sem_fd = -1;
     VkResult r;
 
-    r = vkshare_export_image(a->share, export_info, &exported, &image_fd);
+    r = vkinterop_export_image(a->share, export_info, &exported, &image_fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[%s] vkshare_export_image failed: %d (%s)\n", config_label, (int)r, vkshare_last_error());
+        fprintf(stderr, "[%s] vkinterop_export_image failed: %d (%s)\n", config_label, (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (exported.image == VK_NULL_HANDLE || exported.memory == VK_NULL_HANDLE || image_fd < 0) {
@@ -655,7 +655,7 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
         goto cleanup;
     }
     if (export_info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
-        export_info->drm_modifier != VKSHARE_DRM_MODIFIER_AUTO &&
+        export_info->drm_modifier != VKINTEROP_DRM_MODIFIER_AUTO &&
         exported.drm_modifier != export_info->drm_modifier) {
         fprintf(stderr, "[%s] exported modifier 0x%llx != requested 0x%llx\n", config_label,
                 (unsigned long long)exported.drm_modifier,
@@ -676,7 +676,7 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
         goto cleanup;
     }
     if (export_info->tiling != VK_IMAGE_TILING_OPTIMAL) {
-        if (exported.plane_count == 0 || exported.plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+        if (exported.plane_count == 0 || exported.plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
             fprintf(stderr, "[%s] invalid plane_count %u\n", config_label, exported.plane_count);
             goto cleanup;
         }
@@ -687,11 +687,11 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
         }
     }
 
-    vkshare_image_info_t import_info;
+    vkinterop_image_info_t import_info;
     build_import_info(&import_info, export_info, &exported);
-    r = vkshare_import_image(b->share, &import_info, image_fd, &imported);
+    r = vkinterop_import_image(b->share, &import_info, image_fd, &imported);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[%s] vkshare_import_image failed: %d (%s)\n", config_label, (int)r, vkshare_last_error());
+        fprintf(stderr, "[%s] vkinterop_import_image failed: %d (%s)\n", config_label, (int)r, vkinterop_last_error());
         goto cleanup;
     }
     close(image_fd);
@@ -743,21 +743,21 @@ static int run_image_roundtrip(app_device_t *a, app_device_t *b,
     vkFlushMappedMemoryRanges(a->device, 1, &flush_range);
 
     if (use_semaphores) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
+        r = vkinterop_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[%s] vkshare_export_semaphore failed: %d (%s)\n", config_label, (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[%s] vkinterop_export_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
-        r = vkshare_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
+        r = vkinterop_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[%s] vkshare_import_semaphore failed: %d (%s)\n", config_label, (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[%s] vkinterop_import_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
         close(sem_fd);
@@ -926,60 +926,60 @@ cleanup:
         close(image_fd);
     }
     if (sem_a.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(a->share, &sem_a);
+        vkinterop_semaphore_destroy(a->share, &sem_a);
     }
     if (sem_b.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(b->share, &sem_b);
+        vkinterop_semaphore_destroy(b->share, &sem_b);
     }
     destroy_staging_buffer(b, &download);
     destroy_staging_buffer(a, &upload);
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &imported);
+        vkinterop_image_destroy(b->share, &imported);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
 
 #define PINGPONG_ITERS 4
 
-static vkshare_image_info_t default_image_info(void) {
-    vkshare_image_info_t info = {
+static vkinterop_image_info_t default_image_info(void) {
+    vkinterop_image_info_t info = {
         .width = TEST_WIDTH,
         .height = TEST_HEIGHT,
         .format = TEST_FORMAT,
         .usage = TEST_USAGE,
         .tiling = VK_IMAGE_TILING_LINEAR,
         .drm_modifier = 0,
-        .handle_type = VKSHARE_HANDLE_DMA_BUF,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = 0,
     };
     return info;
 }
 
-static int select_image_configs(const vkshare_device_t *share, const vkshare_caps_t *caps,
-                                vkshare_image_info_t configs[3], const char *labels[3], int *out_count) {
-    vkshare_image_info_t base_info = default_image_info();
+static int select_image_configs(const vkinterop_device_t *share, const vkinterop_caps_t *caps,
+                                vkinterop_image_info_t configs[3], const char *labels[3], int *out_count) {
+    vkinterop_image_info_t base_info = default_image_info();
     int count = 0;
     const VkExternalMemoryFeatureFlags both =
         VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
 
     if (caps->image_drm_format_modifier && caps->external_memory_dma_buf) {
         uint64_t linear_pref = 0;
-        VkResult fr = vkshare_find_drm_modifier(share, TEST_FORMAT, TEST_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+        VkResult fr = vkinterop_find_drm_modifier(share, TEST_FORMAT, TEST_USAGE, VKINTEROP_HANDLE_DMA_BUF, both,
                                                VK_TRUE, &linear_pref);
         if (fr == VK_SUCCESS) {
-            vkshare_image_info_t info = base_info;
+            vkinterop_image_info_t info = base_info;
             info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
-            info.drm_modifier = VKSHARE_DRM_MODIFIER_AUTO;
+            info.drm_modifier = VKINTEROP_DRM_MODIFIER_AUTO;
             configs[count] = info;
             labels[count] = "drm-modifier-auto";
             ++count;
 
             uint64_t other = 0;
-            if (vkshare_find_drm_modifier(share, TEST_FORMAT, TEST_USAGE, VKSHARE_HANDLE_DMA_BUF, both, VK_FALSE,
+            if (vkinterop_find_drm_modifier(share, TEST_FORMAT, TEST_USAGE, VKINTEROP_HANDLE_DMA_BUF, both, VK_FALSE,
                                           &other) == VK_SUCCESS &&
                 other != linear_pref) {
                 info.drm_modifier = other;
@@ -992,8 +992,8 @@ static int select_image_configs(const vkshare_device_t *share, const vkshare_cap
 
     VkExternalMemoryFeatureFlags features = 0;
     if (count == 0) {
-        vkshare_image_info_t linear_dmabuf = base_info;
-        if (vkshare_query_image_support(share, &linear_dmabuf, &features) == VK_SUCCESS &&
+        vkinterop_image_info_t linear_dmabuf = base_info;
+        if (vkinterop_query_image_support(share, &linear_dmabuf, &features) == VK_SUCCESS &&
             (features & both) == both) {
             configs[count] = linear_dmabuf;
             labels[count] = "linear-dmabuf";
@@ -1001,9 +1001,9 @@ static int select_image_configs(const vkshare_device_t *share, const vkshare_cap
         }
     }
     if (count == 0) {
-        vkshare_image_info_t linear_opaque = base_info;
-        linear_opaque.handle_type = VKSHARE_HANDLE_OPAQUE_FD;
-        if (vkshare_query_image_support(share, &linear_opaque, &features) == VK_SUCCESS &&
+        vkinterop_image_info_t linear_opaque = base_info;
+        linear_opaque.handle_type = VKINTEROP_HANDLE_OPAQUE_FD;
+        if (vkinterop_query_image_support(share, &linear_opaque, &features) == VK_SUCCESS &&
             (features & both) == both) {
             configs[count] = linear_opaque;
             labels[count] = "linear-opaque-fd";
@@ -1014,45 +1014,45 @@ static int select_image_configs(const vkshare_device_t *share, const vkshare_cap
     return 0;
 }
 
-static VkResult export_import_image_pair(app_device_t *a, app_device_t *b, const vkshare_image_info_t *config,
-                                         vkshare_image_t *exported, vkshare_image_t *imported) {
+static VkResult export_import_image_pair(app_device_t *a, app_device_t *b, const vkinterop_image_info_t *config,
+                                         vkinterop_image_t *exported, vkinterop_image_t *imported) {
     int fd = -1;
-    VkResult r = vkshare_export_image(a->share, config, exported, &fd);
+    VkResult r = vkinterop_export_image(a->share, config, exported, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "export failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "export failed: %d (%s)\n", (int)r, vkinterop_last_error());
         return r;
     }
     if (require_cloexec(fd, "exported image") != 0) {
         close(fd);
-        vkshare_image_destroy(a->share, exported);
+        vkinterop_image_destroy(a->share, exported);
         memset(exported, 0, sizeof(*exported));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    vkshare_image_info_t info;
+    vkinterop_image_info_t info;
     build_import_info(&info, config, exported);
-    r = vkshare_import_image(b->share, &info, fd, imported);
+    r = vkinterop_import_image(b->share, &info, fd, imported);
     close(fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "import failed: %d (%s)\n", (int)r, vkshare_last_error());
-        vkshare_image_destroy(a->share, exported);
+        fprintf(stderr, "import failed: %d (%s)\n", (int)r, vkinterop_last_error());
+        vkinterop_image_destroy(a->share, exported);
         memset(exported, 0, sizeof(*exported));
         return r;
     }
     return VK_SUCCESS;
 }
 
-static int run_pingpong(app_device_t *a, app_device_t *b, const vkshare_image_info_t *config, int timeline) {
+static int run_pingpong(app_device_t *a, app_device_t *b, const vkinterop_image_info_t *config, int timeline) {
     const char *mode = timeline ? "timeline" : "binary";
     int rc = 1;
     int queues_used = 0;
-    vkshare_image_t exported = {0};
-    vkshare_image_t imported = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_image_t imported = {0};
     staging_buffer_t up = {0};
     staging_buffer_t down = {0};
-    vkshare_semaphore_t ab_a = {0};
-    vkshare_semaphore_t ab_b = {0};
-    vkshare_semaphore_t ba_b = {0};
-    vkshare_semaphore_t ba_a = {0};
+    vkinterop_semaphore_t ab_a = {0};
+    vkinterop_semaphore_t ab_b = {0};
+    vkinterop_semaphore_t ba_b = {0};
+    vkinterop_semaphore_t ba_a = {0};
     VkCommandBuffer cmds_a[PINGPONG_ITERS] = {0};
     VkCommandBuffer cmds_b[PINGPONG_ITERS] = {0};
     VkDeviceSize data_size = (VkDeviceSize)TEST_WIDTH * TEST_HEIGHT * 4u;
@@ -1078,42 +1078,42 @@ static int run_pingpong(app_device_t *a, app_device_t *b, const vkshare_image_in
     };
     vkFlushMappedMemoryRanges(a->device, 1, &flush_range);
 
-    vkshare_semaphore_info_t si = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t si = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = timeline ? VK_TRUE : VK_FALSE,
         .initial_value = 0,
     };
     int fd = -1;
-    r = vkshare_export_semaphore(a->share, &si, &ab_a, &fd);
+    r = vkinterop_export_semaphore(a->share, &si, &ab_a, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "pingpong[%s] export A->B semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "pingpong[%s] export A->B semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
     if (require_cloexec(fd, "exported semaphore") != 0) {
         close(fd);
         goto cleanup;
     }
-    r = vkshare_import_semaphore(b->share, &si, fd, &ab_b);
+    r = vkinterop_import_semaphore(b->share, &si, fd, &ab_b);
     close(fd);
     fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "pingpong[%s] import A->B semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "pingpong[%s] import A->B semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
-    r = vkshare_export_semaphore(b->share, &si, &ba_b, &fd);
+    r = vkinterop_export_semaphore(b->share, &si, &ba_b, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "pingpong[%s] export B->A semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "pingpong[%s] export B->A semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
     if (require_cloexec(fd, "exported semaphore") != 0) {
         close(fd);
         goto cleanup;
     }
-    r = vkshare_import_semaphore(a->share, &si, fd, &ba_a);
+    r = vkinterop_import_semaphore(a->share, &si, fd, &ba_a);
     close(fd);
     fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "pingpong[%s] import B->A semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "pingpong[%s] import B->A semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
 
@@ -1303,69 +1303,69 @@ cleanup:
     if (cmds_b[0] != VK_NULL_HANDLE) {
         vkFreeCommandBuffers(b->device, b->command_pool, PINGPONG_ITERS, cmds_b);
     }
-    if (ab_a.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ab_a);
-    if (ab_b.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ab_b);
-    if (ba_b.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ba_b);
-    if (ba_a.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ba_a);
+    if (ab_a.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ab_a);
+    if (ab_b.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ab_b);
+    if (ba_b.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ba_b);
+    if (ba_a.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ba_a);
     destroy_staging_buffer(b, &down);
     destroy_staging_buffer(a, &up);
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &imported);
+        vkinterop_image_destroy(b->share, &imported);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
 
-static int one_export_import_cycle(app_device_t *a, app_device_t *b, const vkshare_image_info_t *config,
+static int one_export_import_cycle(app_device_t *a, app_device_t *b, const vkinterop_image_info_t *config,
                                    int include_semaphore) {
-    vkshare_image_t exported = {0};
-    vkshare_image_t imported = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_image_t imported = {0};
     int fd = -1;
     int rc = 0;
-    VkResult r = vkshare_export_image(a->share, config, &exported, &fd);
+    VkResult r = vkinterop_export_image(a->share, config, &exported, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "stress export image failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "stress export image failed: %d (%s)\n", (int)r, vkinterop_last_error());
         return 1;
     }
-    vkshare_image_info_t info;
+    vkinterop_image_info_t info;
     build_import_info(&info, config, &exported);
-    r = vkshare_import_image(b->share, &info, fd, &imported);
+    r = vkinterop_import_image(b->share, &info, fd, &imported);
     close(fd);
     fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "stress import image failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "stress import image failed: %d (%s)\n", (int)r, vkinterop_last_error());
         rc = 1;
         goto cleanup;
     }
-    vkshare_image_destroy(b->share, &imported);
-    vkshare_image_destroy(a->share, &exported);
+    vkinterop_image_destroy(b->share, &imported);
+    vkinterop_image_destroy(a->share, &exported);
     if (include_semaphore) {
-        vkshare_semaphore_t sem_a = {0};
-        vkshare_semaphore_t sem_b = {0};
-        vkshare_semaphore_info_t si = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_t sem_a = {0};
+        vkinterop_semaphore_t sem_b = {0};
+        vkinterop_semaphore_info_t si = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_export_semaphore(a->share, &si, &sem_a, &fd);
+        r = vkinterop_export_semaphore(a->share, &si, &sem_a, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "stress export semaphore failed: %d (%s)\n", (int)r, vkshare_last_error());
+            fprintf(stderr, "stress export semaphore failed: %d (%s)\n", (int)r, vkinterop_last_error());
             rc = 1;
             goto cleanup;
         }
-        r = vkshare_import_semaphore(b->share, &si, fd, &sem_b);
+        r = vkinterop_import_semaphore(b->share, &si, fd, &sem_b);
         close(fd);
         fd = -1;
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "stress import semaphore failed: %d (%s)\n", (int)r, vkshare_last_error());
-            vkshare_semaphore_destroy(a->share, &sem_a);
+            fprintf(stderr, "stress import semaphore failed: %d (%s)\n", (int)r, vkinterop_last_error());
+            vkinterop_semaphore_destroy(a->share, &sem_a);
             rc = 1;
             goto cleanup;
         }
-        vkshare_semaphore_destroy(b->share, &sem_b);
-        vkshare_semaphore_destroy(a->share, &sem_a);
+        vkinterop_semaphore_destroy(b->share, &sem_b);
+        vkinterop_semaphore_destroy(a->share, &sem_a);
     }
     return 0;
 
@@ -1374,16 +1374,16 @@ cleanup:
         close(fd);
     }
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &imported);
+        vkinterop_image_destroy(b->share, &imported);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
 
-static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vkshare_image_info_t *config,
-                                    const vkshare_caps_t *caps_a, const vkshare_caps_t *caps_b) {
+static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vkinterop_image_info_t *config,
+                                    const vkinterop_caps_t *caps_a, const vkinterop_caps_t *caps_b) {
     int use_sem = caps_a->semaphore_opaque_fd_export && caps_a->semaphore_opaque_fd_import &&
                   caps_b->semaphore_opaque_fd_export && caps_b->semaphore_opaque_fd_import;
     if (one_export_import_cycle(a, b, config, use_sem) != 0) {
@@ -1409,30 +1409,30 @@ static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vksh
 
     /* Closed image fd rejection. */
     {
-        vkshare_image_t exported = {0};
-        vkshare_image_t bad = {0};
+        vkinterop_image_t exported = {0};
+        vkinterop_image_t bad = {0};
         int fd = -1;
-        VkResult r = vkshare_export_image(a->share, config, &exported, &fd);
+        VkResult r = vkinterop_export_image(a->share, config, &exported, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "closed-fd test export failed: %s\n", vkshare_last_error());
+            fprintf(stderr, "closed-fd test export failed: %s\n", vkinterop_last_error());
             return 1;
         }
         if (require_cloexec(fd, "exported image") != 0) {
             close(fd);
-            vkshare_image_destroy(a->share, &exported);
+            vkinterop_image_destroy(a->share, &exported);
             return 1;
         }
         close(fd);
-        vkshare_image_info_t info = *config;
+        vkinterop_image_info_t info = *config;
         if (info.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
             info.drm_modifier = exported.drm_modifier;
         }
-        r = vkshare_import_image(b->share, &info, fd, &bad);
-        vkshare_image_destroy(a->share, &exported);
-        if (r == VK_SUCCESS || vkshare_last_error()[0] == '\0') {
+        r = vkinterop_import_image(b->share, &info, fd, &bad);
+        vkinterop_image_destroy(a->share, &exported);
+        if (r == VK_SUCCESS || vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "import of closed image fd was not rejected loudly\n");
             if (bad.image != VK_NULL_HANDLE || bad.memory != VK_NULL_HANDLE) {
-                vkshare_image_destroy(b->share, &bad);
+                vkinterop_image_destroy(b->share, &bad);
             }
             return 1;
         }
@@ -1440,29 +1440,29 @@ static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vksh
 
     /* Mismatched size rejection: request far more storage than any padded small BO. */
     {
-        vkshare_image_t exported = {0};
-        vkshare_image_t bad = {0};
+        vkinterop_image_t exported = {0};
+        vkinterop_image_t bad = {0};
         int fd = -1;
-        VkResult r = vkshare_export_image(a->share, config, &exported, &fd);
+        VkResult r = vkinterop_export_image(a->share, config, &exported, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "mismatched-size test export failed: %s\n", vkshare_last_error());
+            fprintf(stderr, "mismatched-size test export failed: %s\n", vkinterop_last_error());
             return 1;
         }
-        vkshare_image_info_t wrong = *config;
+        vkinterop_image_info_t wrong = *config;
         wrong.width = TEST_WIDTH * 8;
         wrong.height = TEST_HEIGHT * 8;
         if (wrong.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
             wrong.drm_modifier = exported.drm_modifier;
         }
-        r = vkshare_import_image(b->share, &wrong, fd, &bad);
+        r = vkinterop_import_image(b->share, &wrong, fd, &bad);
         close(fd);
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
         if (r == VK_SUCCESS) {
-            vkshare_image_destroy(b->share, &bad);
+            vkinterop_image_destroy(b->share, &bad);
             fprintf(stderr, "import with mismatched image size was accepted\n");
             return 1;
         }
-        if (vkshare_last_error()[0] == '\0') {
+        if (vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "mismatched-size import failed without an error message\n");
             return 1;
         }
@@ -1470,30 +1470,30 @@ static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vksh
 
     /* Mismatched format rejection: 256x256 RGBA32F needs ~1 MiB, far beyond a padded 64x64 BO. */
     {
-        vkshare_image_t exported = {0};
-        vkshare_image_t bad = {0};
+        vkinterop_image_t exported = {0};
+        vkinterop_image_t bad = {0};
         int fd = -1;
-        VkResult r = vkshare_export_image(a->share, config, &exported, &fd);
+        VkResult r = vkinterop_export_image(a->share, config, &exported, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "mismatched-format test export failed: %s\n", vkshare_last_error());
+            fprintf(stderr, "mismatched-format test export failed: %s\n", vkinterop_last_error());
             return 1;
         }
-        vkshare_image_info_t wrong = *config;
+        vkinterop_image_info_t wrong = *config;
         wrong.format = VK_FORMAT_R32G32B32A32_SFLOAT;
         wrong.width = TEST_WIDTH * 4;
         wrong.height = TEST_HEIGHT * 4;
         if (wrong.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
             wrong.drm_modifier = exported.drm_modifier;
         }
-        r = vkshare_import_image(b->share, &wrong, fd, &bad);
+        r = vkinterop_import_image(b->share, &wrong, fd, &bad);
         close(fd);
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
         if (r == VK_SUCCESS) {
-            vkshare_image_destroy(b->share, &bad);
+            vkinterop_image_destroy(b->share, &bad);
             fprintf(stderr, "import with mismatched image format was accepted\n");
             return 1;
         }
-        if (vkshare_last_error()[0] == '\0') {
+        if (vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "mismatched-format import failed without an error message\n");
             return 1;
         }
@@ -1501,31 +1501,31 @@ static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vksh
 
     /* Closed semaphore fd rejection. */
     if (use_sem) {
-        vkshare_semaphore_t sem_a = {0};
-        vkshare_semaphore_t sem_b = {0};
+        vkinterop_semaphore_t sem_a = {0};
+        vkinterop_semaphore_t sem_b = {0};
         int fd = -1;
-        vkshare_semaphore_info_t si = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t si = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        VkResult r = vkshare_export_semaphore(a->share, &si, &sem_a, &fd);
+        VkResult r = vkinterop_export_semaphore(a->share, &si, &sem_a, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "closed-semaphore test export failed: %s\n", vkshare_last_error());
+            fprintf(stderr, "closed-semaphore test export failed: %s\n", vkinterop_last_error());
             return 1;
         }
         if (require_cloexec(fd, "exported semaphore") != 0) {
             close(fd);
-            vkshare_semaphore_destroy(a->share, &sem_a);
+            vkinterop_semaphore_destroy(a->share, &sem_a);
             return 1;
         }
         close(fd);
-        r = vkshare_import_semaphore(b->share, &si, fd, &sem_b);
-        vkshare_semaphore_destroy(a->share, &sem_a);
-        if (r == VK_SUCCESS || vkshare_last_error()[0] == '\0') {
+        r = vkinterop_import_semaphore(b->share, &si, fd, &sem_b);
+        vkinterop_semaphore_destroy(a->share, &sem_a);
+        if (r == VK_SUCCESS || vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "import of closed semaphore fd was not rejected loudly\n");
             if (sem_b.semaphore != VK_NULL_HANDLE) {
-                vkshare_semaphore_destroy(b->share, &sem_b);
+                vkinterop_semaphore_destroy(b->share, &sem_b);
             }
             return 1;
         }
@@ -1534,35 +1534,35 @@ static int run_stress_and_fd_errors(app_device_t *a, app_device_t *b, const vksh
     return 0;
 }
 
-static vkshare_buffer_info_t default_buffer_info(vkshare_handle_type_t handle_type) {
-    vkshare_buffer_info_t info = {
+static vkinterop_buffer_info_t default_buffer_info(vkinterop_handle_type_t handle_type) {
+    vkinterop_buffer_info_t info = {
         .size = TEST_BUFFER_SIZE,
         .usage = TEST_BUFFER_USAGE,
         .handle_type = handle_type,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = 0,
     };
     return info;
 }
 
-static int select_buffer_configs(const vkshare_device_t *share, const vkshare_caps_t *caps,
-                                 vkshare_buffer_info_t configs[2], const char *labels[2], int *out_count) {
+static int select_buffer_configs(const vkinterop_device_t *share, const vkinterop_caps_t *caps,
+                                 vkinterop_buffer_info_t configs[2], const char *labels[2], int *out_count) {
     int count = 0;
     const VkExternalMemoryFeatureFlags both =
         VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
     VkExternalMemoryFeatureFlags features = 0;
 
     if (caps->external_memory_dma_buf) {
-        vkshare_buffer_info_t dmabuf = default_buffer_info(VKSHARE_HANDLE_DMA_BUF);
-        if (vkshare_query_buffer_support(share, &dmabuf, &features) == VK_SUCCESS &&
+        vkinterop_buffer_info_t dmabuf = default_buffer_info(VKINTEROP_HANDLE_DMA_BUF);
+        if (vkinterop_query_buffer_support(share, &dmabuf, &features) == VK_SUCCESS &&
             (features & both) == both) {
             configs[count] = dmabuf;
             labels[count] = "buffer-dma-buf";
             ++count;
         }
     }
-    vkshare_buffer_info_t opaque = default_buffer_info(VKSHARE_HANDLE_OPAQUE_FD);
-    if (vkshare_query_buffer_support(share, &opaque, &features) == VK_SUCCESS &&
+    vkinterop_buffer_info_t opaque = default_buffer_info(VKINTEROP_HANDLE_OPAQUE_FD);
+    if (vkinterop_query_buffer_support(share, &opaque, &features) == VK_SUCCESS &&
         (features & both) == both) {
         configs[count] = opaque;
         labels[count] = "buffer-opaque-fd";
@@ -1573,25 +1573,25 @@ static int select_buffer_configs(const vkshare_device_t *share, const vkshare_ca
 }
 
 static VkResult export_import_buffer_pair(app_device_t *a, app_device_t *b,
-                                          const vkshare_buffer_info_t *config,
-                                          vkshare_buffer_t *exported, vkshare_buffer_t *imported) {
+                                          const vkinterop_buffer_info_t *config,
+                                          vkinterop_buffer_t *exported, vkinterop_buffer_t *imported) {
     int fd = -1;
-    VkResult r = vkshare_export_buffer(a->share, config, exported, &fd);
+    VkResult r = vkinterop_export_buffer(a->share, config, exported, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "export buffer failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "export buffer failed: %d (%s)\n", (int)r, vkinterop_last_error());
         return r;
     }
     if (require_cloexec(fd, "exported buffer") != 0) {
         close(fd);
-        vkshare_buffer_destroy(a->share, exported);
+        vkinterop_buffer_destroy(a->share, exported);
         memset(exported, 0, sizeof(*exported));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    r = vkshare_import_buffer(b->share, config, fd, imported);
+    r = vkinterop_import_buffer(b->share, config, fd, imported);
     close(fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "import buffer failed: %d (%s)\n", (int)r, vkshare_last_error());
-        vkshare_buffer_destroy(a->share, exported);
+        fprintf(stderr, "import buffer failed: %d (%s)\n", (int)r, vkinterop_last_error());
+        vkinterop_buffer_destroy(a->share, exported);
         memset(exported, 0, sizeof(*exported));
         return r;
     }
@@ -1599,22 +1599,22 @@ static VkResult export_import_buffer_pair(app_device_t *a, app_device_t *b,
 }
 
 static int run_buffer_roundtrip(app_device_t *a, app_device_t *b,
-                                const vkshare_buffer_info_t *config, int use_semaphores,
+                                const vkinterop_buffer_info_t *config, int use_semaphores,
                                 const char *config_label) {
     int rc = 1;
-    vkshare_buffer_t exported = {0};
-    vkshare_buffer_t imported = {0};
+    vkinterop_buffer_t exported = {0};
+    vkinterop_buffer_t imported = {0};
     staging_buffer_t upload = {0};
     staging_buffer_t download = {0};
-    vkshare_semaphore_t sem_a = {0};
-    vkshare_semaphore_t sem_b = {0};
+    vkinterop_semaphore_t sem_a = {0};
+    vkinterop_semaphore_t sem_b = {0};
     int buf_fd = -1;
     int sem_fd = -1;
     VkResult r;
 
-    r = vkshare_export_buffer(a->share, config, &exported, &buf_fd);
+    r = vkinterop_export_buffer(a->share, config, &exported, &buf_fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[%s] vkshare_export_buffer failed: %d (%s)\n", config_label, (int)r, vkshare_last_error());
+        fprintf(stderr, "[%s] vkinterop_export_buffer failed: %d (%s)\n", config_label, (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (exported.buffer == VK_NULL_HANDLE || exported.memory == VK_NULL_HANDLE || buf_fd < 0) {
@@ -1631,11 +1631,11 @@ static int run_buffer_roundtrip(app_device_t *a, app_device_t *b,
         goto cleanup;
     }
 
-    r = vkshare_import_buffer(b->share, config, buf_fd, &imported);
+    r = vkinterop_import_buffer(b->share, config, buf_fd, &imported);
     close(buf_fd);
     buf_fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[%s] vkshare_import_buffer failed: %d (%s)\n", config_label, (int)r, vkshare_last_error());
+        fprintf(stderr, "[%s] vkinterop_import_buffer failed: %d (%s)\n", config_label, (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (imported.buffer == VK_NULL_HANDLE || imported.memory == VK_NULL_HANDLE) {
@@ -1665,23 +1665,23 @@ static int run_buffer_roundtrip(app_device_t *a, app_device_t *b,
     vkFlushMappedMemoryRanges(a->device, 1, &flush_range);
 
     if (use_semaphores) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
+        r = vkinterop_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[%s] vkshare_export_semaphore failed: %d (%s)\n", config_label, (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[%s] vkinterop_export_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
-        r = vkshare_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
+        r = vkinterop_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
         close(sem_fd);
         sem_fd = -1;
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[%s] vkshare_import_semaphore failed: %d (%s)\n", config_label, (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[%s] vkinterop_import_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
     }
@@ -1772,32 +1772,32 @@ static int run_buffer_roundtrip(app_device_t *a, app_device_t *b,
 cleanup:
     if (sem_fd >= 0) close(sem_fd);
     if (buf_fd >= 0) close(buf_fd);
-    if (sem_a.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &sem_a);
-    if (sem_b.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &sem_b);
+    if (sem_a.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &sem_a);
+    if (sem_b.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &sem_b);
     destroy_staging_buffer(b, &download);
     destroy_staging_buffer(a, &upload);
     if (imported.buffer != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(b->share, &imported);
+        vkinterop_buffer_destroy(b->share, &imported);
     }
     if (exported.buffer != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(a->share, &exported);
+        vkinterop_buffer_destroy(a->share, &exported);
     }
     return rc;
 }
 
 static int run_buffer_pingpong(app_device_t *a, app_device_t *b,
-                               const vkshare_buffer_info_t *config, int timeline) {
+                               const vkinterop_buffer_info_t *config, int timeline) {
     const char *mode = timeline ? "timeline" : "binary";
     int rc = 1;
     int queues_used = 0;
-    vkshare_buffer_t exported = {0};
-    vkshare_buffer_t imported = {0};
+    vkinterop_buffer_t exported = {0};
+    vkinterop_buffer_t imported = {0};
     staging_buffer_t up = {0};
     staging_buffer_t down = {0};
-    vkshare_semaphore_t ab_a = {0};
-    vkshare_semaphore_t ab_b = {0};
-    vkshare_semaphore_t ba_b = {0};
-    vkshare_semaphore_t ba_a = {0};
+    vkinterop_semaphore_t ab_a = {0};
+    vkinterop_semaphore_t ab_b = {0};
+    vkinterop_semaphore_t ba_b = {0};
+    vkinterop_semaphore_t ba_a = {0};
     VkCommandBuffer cmds_a[PINGPONG_ITERS] = {0};
     VkCommandBuffer cmds_b[PINGPONG_ITERS] = {0};
     VkDeviceSize data_size = config->size;
@@ -1823,42 +1823,42 @@ static int run_buffer_pingpong(app_device_t *a, app_device_t *b,
     };
     vkFlushMappedMemoryRanges(a->device, 1, &flush_range);
 
-    vkshare_semaphore_info_t si = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t si = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = timeline ? VK_TRUE : VK_FALSE,
         .initial_value = 0,
     };
     int fd = -1;
-    r = vkshare_export_semaphore(a->share, &si, &ab_a, &fd);
+    r = vkinterop_export_semaphore(a->share, &si, &ab_a, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "buffer-pingpong[%s] export A->B semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "buffer-pingpong[%s] export A->B semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
     if (require_cloexec(fd, "exported semaphore") != 0) {
         close(fd);
         goto cleanup;
     }
-    r = vkshare_import_semaphore(b->share, &si, fd, &ab_b);
+    r = vkinterop_import_semaphore(b->share, &si, fd, &ab_b);
     close(fd);
     fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "buffer-pingpong[%s] import A->B semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "buffer-pingpong[%s] import A->B semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
-    r = vkshare_export_semaphore(b->share, &si, &ba_b, &fd);
+    r = vkinterop_export_semaphore(b->share, &si, &ba_b, &fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "buffer-pingpong[%s] export B->A semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "buffer-pingpong[%s] export B->A semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
     if (require_cloexec(fd, "exported semaphore") != 0) {
         close(fd);
         goto cleanup;
     }
-    r = vkshare_import_semaphore(a->share, &si, fd, &ba_a);
+    r = vkinterop_import_semaphore(a->share, &si, fd, &ba_a);
     close(fd);
     fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "buffer-pingpong[%s] import B->A semaphore failed: %s\n", mode, vkshare_last_error());
+        fprintf(stderr, "buffer-pingpong[%s] import B->A semaphore failed: %s\n", mode, vkinterop_last_error());
         goto cleanup;
     }
 
@@ -2018,36 +2018,36 @@ cleanup:
     if (cmds_b[0] != VK_NULL_HANDLE) {
         vkFreeCommandBuffers(b->device, b->command_pool, PINGPONG_ITERS, cmds_b);
     }
-    if (ab_a.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ab_a);
-    if (ab_b.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ab_b);
-    if (ba_b.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ba_b);
-    if (ba_a.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ba_a);
+    if (ab_a.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ab_a);
+    if (ab_b.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ab_b);
+    if (ba_b.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ba_b);
+    if (ba_a.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ba_a);
     destroy_staging_buffer(b, &down);
     destroy_staging_buffer(a, &up);
     if (imported.buffer != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(b->share, &imported);
+        vkinterop_buffer_destroy(b->share, &imported);
     }
     if (exported.buffer != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(a->share, &exported);
+        vkinterop_buffer_destroy(a->share, &exported);
     }
     return rc;
 }
 
 static int one_buffer_export_import_cycle(app_device_t *a, app_device_t *b,
-                                          const vkshare_buffer_info_t *config) {
-    vkshare_buffer_t exported = {0};
-    vkshare_buffer_t imported = {0};
+                                          const vkinterop_buffer_info_t *config) {
+    vkinterop_buffer_t exported = {0};
+    vkinterop_buffer_t imported = {0};
     VkResult r = export_import_buffer_pair(a, b, config, &exported, &imported);
     if (r != VK_SUCCESS) {
         return 1;
     }
-    vkshare_buffer_destroy(b->share, &imported);
-    vkshare_buffer_destroy(a->share, &exported);
+    vkinterop_buffer_destroy(b->share, &imported);
+    vkinterop_buffer_destroy(a->share, &exported);
     return 0;
 }
 
 static int run_buffer_stress_and_errors(app_device_t *a, app_device_t *b,
-                                        const vkshare_buffer_info_t *config) {
+                                        const vkinterop_buffer_info_t *config) {
     if (one_buffer_export_import_cycle(a, b, config) != 0) {
         return 1;
     }
@@ -2071,26 +2071,26 @@ static int run_buffer_stress_and_errors(app_device_t *a, app_device_t *b,
 
     /* Closed buffer fd rejection. */
     {
-        vkshare_buffer_t exported = {0};
-        vkshare_buffer_t bad = {0};
+        vkinterop_buffer_t exported = {0};
+        vkinterop_buffer_t bad = {0};
         int fd = -1;
-        VkResult r = vkshare_export_buffer(a->share, config, &exported, &fd);
+        VkResult r = vkinterop_export_buffer(a->share, config, &exported, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "closed-fd buffer test export failed: %s\n", vkshare_last_error());
+            fprintf(stderr, "closed-fd buffer test export failed: %s\n", vkinterop_last_error());
             return 1;
         }
         if (require_cloexec(fd, "exported buffer") != 0) {
             close(fd);
-            vkshare_buffer_destroy(a->share, &exported);
+            vkinterop_buffer_destroy(a->share, &exported);
             return 1;
         }
         close(fd);
-        r = vkshare_import_buffer(b->share, config, fd, &bad);
-        vkshare_buffer_destroy(a->share, &exported);
-        if (r == VK_SUCCESS || vkshare_last_error()[0] == '\0') {
+        r = vkinterop_import_buffer(b->share, config, fd, &bad);
+        vkinterop_buffer_destroy(a->share, &exported);
+        if (r == VK_SUCCESS || vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "import of closed buffer fd was not rejected loudly\n");
             if (bad.buffer != VK_NULL_HANDLE || bad.memory != VK_NULL_HANDLE) {
-                vkshare_buffer_destroy(b->share, &bad);
+                vkinterop_buffer_destroy(b->share, &bad);
             }
             return 1;
         }
@@ -2098,23 +2098,23 @@ static int run_buffer_stress_and_errors(app_device_t *a, app_device_t *b,
 
     /* Oversized buffer import rejection (1 MiB vs 64 KiB export). */
     {
-        vkshare_buffer_t exported = {0};
-        vkshare_buffer_t bad = {0};
+        vkinterop_buffer_t exported = {0};
+        vkinterop_buffer_t bad = {0};
         int fd = -1;
-        VkResult r = vkshare_export_buffer(a->share, config, &exported, &fd);
+        VkResult r = vkinterop_export_buffer(a->share, config, &exported, &fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "oversized buffer test export failed: %s\n", vkshare_last_error());
+            fprintf(stderr, "oversized buffer test export failed: %s\n", vkinterop_last_error());
             return 1;
         }
-        vkshare_buffer_info_t wrong = *config;
+        vkinterop_buffer_info_t wrong = *config;
         wrong.size = 1048576u;
-        r = vkshare_import_buffer(b->share, &wrong, fd, &bad);
+        r = vkinterop_import_buffer(b->share, &wrong, fd, &bad);
         close(fd);
-        vkshare_buffer_destroy(a->share, &exported);
-        if (r == VK_SUCCESS || vkshare_last_error()[0] == '\0') {
+        vkinterop_buffer_destroy(a->share, &exported);
+        if (r == VK_SUCCESS || vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "import of oversized buffer was not rejected loudly\n");
             if (bad.buffer != VK_NULL_HANDLE || bad.memory != VK_NULL_HANDLE) {
-                vkshare_buffer_destroy(b->share, &bad);
+                vkinterop_buffer_destroy(b->share, &bad);
             }
             return 1;
         }
@@ -2122,56 +2122,56 @@ static int run_buffer_stress_and_errors(app_device_t *a, app_device_t *b,
 
     /* Loud invalid-argument paths. */
     {
-        vkshare_buffer_t bad = {0};
+        vkinterop_buffer_t bad = {0};
         int bad_fd = -1;
         VkExternalMemoryFeatureFlags f = 0;
 
-        vkshare_buffer_info_t zero_size = *config;
+        vkinterop_buffer_info_t zero_size = *config;
         zero_size.size = 0;
-        if (vkshare_query_buffer_support(a->share, &zero_size, &f) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_query_buffer_support(a->share, &zero_size, &f) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected zero-size buffer query to fail loudly\n");
             return 1;
         }
 
-        vkshare_buffer_info_t zero_usage = *config;
+        vkinterop_buffer_info_t zero_usage = *config;
         zero_usage.usage = 0;
-        if (vkshare_query_buffer_support(a->share, &zero_usage, &f) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_query_buffer_support(a->share, &zero_usage, &f) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected zero-usage buffer query to fail loudly\n");
             return 1;
         }
 
-        vkshare_buffer_info_t sparse = *config;
+        vkinterop_buffer_info_t sparse = *config;
         sparse.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
-        if (vkshare_query_buffer_support(a->share, &sparse, &f) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_query_buffer_support(a->share, &sparse, &f) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected sparse buffer query to fail loudly\n");
             return 1;
         }
 
-        if (vkshare_import_buffer(b->share, config, -1, &bad) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_import_buffer(b->share, config, -1, &bad) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected buffer import with fd=-1 to fail loudly\n");
             return 1;
         }
 
-        if (vkshare_export_buffer(a->share, config, NULL, &bad_fd) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_export_buffer(a->share, config, NULL, &bad_fd) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected buffer export with out_buffer=NULL to fail loudly\n");
             return 1;
         }
 
-        if (vkshare_export_buffer(a->share, config, &bad, NULL) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_export_buffer(a->share, config, &bad, NULL) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected buffer export with out_fd=NULL to fail loudly\n");
             return 1;
         }
 
-        vkshare_buffer_info_t bad_mem = *config;
+        vkinterop_buffer_info_t bad_mem = *config;
         bad_mem.memory_type_index = 999u;
-        if (vkshare_export_buffer(a->share, &bad_mem, &bad, &bad_fd) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_export_buffer(a->share, &bad_mem, &bad, &bad_fd) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected buffer export with out-of-range memory_type_index to fail loudly\n");
             return 1;
         }
@@ -2283,8 +2283,8 @@ static int recv_byte(int sock_fd, char *value) {
 static int run_ipc_consumer(int sock_fd) {
     setvbuf(stdout, NULL, _IONBF, 0);
     set_socket_timeout(sock_fd, 30);
-    vkshare_image_t imported = {0};
-    vkshare_semaphore_t semaphore = {0};
+    vkinterop_image_t imported = {0};
+    vkinterop_semaphore_t semaphore = {0};
     staging_buffer_t download = {0};
     app_device_t b = {0};
     VkInstance instance = VK_NULL_HANDLE;
@@ -2324,22 +2324,22 @@ static int run_ipc_consumer(int sock_fd) {
         create_app_device(instance, physical_device, queue_family, "ipc-consumer", &b) != 0) {
         goto cleanup;
     }
-    vkshare_image_info_t info = {
+    vkinterop_image_info_t info = {
         .width = header.width,
         .height = header.height,
         .format = (VkFormat)header.format,
         .usage = (VkImageUsageFlags)header.usage,
         .tiling = (VkImageTiling)header.tiling,
         .drm_modifier = header.drm_modifier,
-        .handle_type = (vkshare_handle_type_t)header.handle_type,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = (vkinterop_handle_type_t)header.handle_type,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = (VkImageCreateFlags)header.flags,
     };
-    VkResult r = vkshare_import_image(b.share, &info, image_fd, &imported);
+    VkResult r = vkinterop_import_image(b.share, &info, image_fd, &imported);
     close(image_fd);
     image_fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[ipc-consumer] vkshare_import_image failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "[ipc-consumer] vkinterop_import_image failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (info.tiling != VK_IMAGE_TILING_OPTIMAL &&
@@ -2350,17 +2350,17 @@ static int run_ipc_consumer(int sock_fd) {
         goto cleanup;
     }
     if (header.use_semaphore) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_import_semaphore(b.share, &sem_info, sem_fd, &semaphore);
+        r = vkinterop_import_semaphore(b.share, &sem_info, sem_fd, &semaphore);
         close(sem_fd);
         sem_fd = -1;
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[ipc-consumer] vkshare_import_semaphore failed: %d (%s)\n", (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[ipc-consumer] vkinterop_import_semaphore failed: %d (%s)\n", (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
     }
@@ -2459,10 +2459,10 @@ cleanup:
     if (sem_fd >= 0) close(sem_fd);
     destroy_staging_buffer(&b, &download);
     if (semaphore.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(b.share, &semaphore);
+        vkinterop_semaphore_destroy(b.share, &semaphore);
     }
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b.share, &imported);
+        vkinterop_image_destroy(b.share, &imported);
     }
     destroy_app_device(&b);
     destroy_instance(instance);
@@ -2470,7 +2470,7 @@ cleanup:
     return rc;
 }
 
-static int run_ipc_producer(app_device_t *a, const vkshare_image_info_t *config) {
+static int run_ipc_producer(app_device_t *a, const vkinterop_image_info_t *config) {
     int sv[2] = {-1, -1};
     pid_t child_pid = -1;
     int rc = 1;
@@ -2478,8 +2478,8 @@ static int run_ipc_producer(app_device_t *a, const vkshare_image_info_t *config)
     int sem_fd = -1;
     int child_reaped = 0;
     int submitted = 0;
-    vkshare_image_t exported = {0};
-    vkshare_semaphore_t sem_a = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_semaphore_t sem_a = {0};
     staging_buffer_t upload = {0};
 
     if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
@@ -2496,33 +2496,33 @@ static int run_ipc_producer(app_device_t *a, const vkshare_image_info_t *config)
         close(sv[0]);
         char fd_arg[32];
         snprintf(fd_arg, sizeof(fd_arg), "%d", sv[1]);
-        execl("/proc/self/exe", "vkshare_test", "--ipc-consumer", fd_arg, (char *)NULL);
+        execl("/proc/self/exe", "vkinterop_test", "--ipc-consumer", fd_arg, (char *)NULL);
         fprintf(stderr, "execl consumer failed: %s\n", strerror(errno));
         _exit(127);
     }
     close(sv[1]);
     sv[1] = -1;
 
-    VkResult r = vkshare_export_image(a->share, config, &exported, &image_fd);
+    VkResult r = vkinterop_export_image(a->share, config, &exported, &image_fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "IPC export image failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "IPC export image failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (require_cloexec(image_fd, "IPC exported image") != 0) {
         goto cleanup;
     }
-    vkshare_caps_t caps = {0};
-    vkshare_device_caps(a->share, &caps);
+    vkinterop_caps_t caps = {0};
+    vkinterop_device_caps(a->share, &caps);
     int use_semaphore = caps.semaphore_opaque_fd_export && caps.semaphore_opaque_fd_import;
     if (use_semaphore) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
+        r = vkinterop_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "IPC export semaphore failed: %d (%s)\n", (int)r, vkshare_last_error());
+            fprintf(stderr, "IPC export semaphore failed: %d (%s)\n", (int)r, vkinterop_last_error());
             goto cleanup;
         }
         if (require_cloexec(sem_fd, "IPC exported semaphore") != 0) {
@@ -2671,17 +2671,17 @@ cleanup:
     }
     destroy_staging_buffer(a, &upload);
     if (sem_a.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(a->share, &sem_a);
+        vkinterop_semaphore_destroy(a->share, &sem_a);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
 
-static int run_timeline_suite(app_device_t *a, app_device_t *b, const vkshare_image_info_t *config,
-                              const vkshare_buffer_info_t *buf_config,
-                              const vkshare_caps_t *caps_a, const vkshare_caps_t *caps_b) {
+static int run_timeline_suite(app_device_t *a, app_device_t *b, const vkinterop_image_info_t *config,
+                              const vkinterop_buffer_info_t *buf_config,
+                              const vkinterop_caps_t *caps_a, const vkinterop_caps_t *caps_b) {
     int can_run = caps_a->semaphore_opaque_fd_export && caps_a->semaphore_opaque_fd_import &&
                   caps_b->semaphore_opaque_fd_export && caps_b->semaphore_opaque_fd_import &&
                   caps_a->timeline_semaphore && caps_b->timeline_semaphore;
@@ -2689,24 +2689,24 @@ static int run_timeline_suite(app_device_t *a, app_device_t *b, const vkshare_im
         printf("[skip] timeline semaphore tests skipped: timeline/OPAQUE_FD external semaphores unavailable\n");
         return 0;
     }
-    vkshare_semaphore_info_t timeline_info = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t timeline_info = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = VK_TRUE,
         .initial_value = 0,
     };
-    vkshare_semaphore_t timeline_a = {0};
-    vkshare_semaphore_t timeline_b = {0};
+    vkinterop_semaphore_t timeline_a = {0};
+    vkinterop_semaphore_t timeline_b = {0};
     int timeline_fd = -1;
-    VkResult tr = vkshare_export_semaphore(a->share, &timeline_info, &timeline_a, &timeline_fd);
+    VkResult tr = vkinterop_export_semaphore(a->share, &timeline_info, &timeline_a, &timeline_fd);
     if (tr != VK_SUCCESS) {
-        fprintf(stderr, "timeline vkshare_export_semaphore failed: %d (%s)\n", (int)tr, vkshare_last_error());
+        fprintf(stderr, "timeline vkinterop_export_semaphore failed: %d (%s)\n", (int)tr, vkinterop_last_error());
         return 1;
     }
-    tr = vkshare_import_semaphore(b->share, &timeline_info, timeline_fd, &timeline_b);
+    tr = vkinterop_import_semaphore(b->share, &timeline_info, timeline_fd, &timeline_b);
     close(timeline_fd);
     if (tr != VK_SUCCESS) {
-        vkshare_semaphore_destroy(a->share, &timeline_a);
-        fprintf(stderr, "timeline vkshare_import_semaphore failed: %d (%s)\n", (int)tr, vkshare_last_error());
+        vkinterop_semaphore_destroy(a->share, &timeline_a);
+        fprintf(stderr, "timeline vkinterop_import_semaphore failed: %d (%s)\n", (int)tr, vkinterop_last_error());
         return 1;
     }
     VkSemaphoreSignalInfo signal_info = {
@@ -2723,8 +2723,8 @@ static int run_timeline_suite(app_device_t *a, app_device_t *b, const vkshare_im
         .pValues = &wait_value,
     };
     VkResult wait_result = vkWaitSemaphores(b->device, &wait_info, 1000000000ULL);
-    vkshare_semaphore_destroy(a->share, &timeline_a);
-    vkshare_semaphore_destroy(b->share, &timeline_b);
+    vkinterop_semaphore_destroy(a->share, &timeline_a);
+    vkinterop_semaphore_destroy(b->share, &timeline_b);
     if (signal_result != VK_SUCCESS || wait_result != VK_SUCCESS) {
         fprintf(stderr, "timeline external semaphore signal/wait failed: signal=%d wait=%d\n",
                 (int)signal_result, (int)wait_result);
@@ -2745,23 +2745,23 @@ static int run_timeline_suite(app_device_t *a, app_device_t *b, const vkshare_im
 }
 
 static int run_sync_fd_pingpong_image(app_device_t *a, app_device_t *b,
-                                      const vkshare_image_info_t *config) {
+                                      const vkinterop_image_info_t *config) {
     int rc = 1;
     int queues_used = 0;
-    vkshare_image_t exported = {0};
-    vkshare_image_t imported = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_image_t imported = {0};
     staging_buffer_t up = {0};
     staging_buffer_t down = {0};
-    vkshare_semaphore_t ab_a[PINGPONG_ITERS] = {0};
-    vkshare_semaphore_t ab_b[PINGPONG_ITERS] = {0};
-    vkshare_semaphore_t ba_b[PINGPONG_ITERS] = {0};
-    vkshare_semaphore_t ba_a[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ab_a[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ab_b[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ba_b[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ba_a[PINGPONG_ITERS] = {0};
     VkCommandBuffer cmds_a[PINGPONG_ITERS] = {0};
     VkCommandBuffer cmds_b[PINGPONG_ITERS] = {0};
     VkDeviceSize data_size = (VkDeviceSize)TEST_WIDTH * TEST_HEIGHT * 4u;
     VkDeviceSize total_size = data_size * PINGPONG_ITERS;
-    vkshare_semaphore_info_t si = {
-        .handle_type = VKSHARE_HANDLE_SYNC_FD,
+    vkinterop_semaphore_info_t si = {
+        .handle_type = VKINTEROP_HANDLE_SYNC_FD,
         .timeline = VK_FALSE,
         .initial_value = 0,
     };
@@ -2783,9 +2783,9 @@ static int run_sync_fd_pingpong_image(app_device_t *a, app_device_t *b,
         .size = VK_WHOLE_SIZE,
     });
     for (uint32_t i = 0; i < PINGPONG_ITERS; ++i) {
-        if (vkshare_create_semaphore(a->share, &si, &ab_a[i]) != VK_SUCCESS ||
-            (i < PINGPONG_ITERS - 1 && vkshare_create_semaphore(b->share, &si, &ba_b[i]) != VK_SUCCESS)) {
-            fprintf(stderr, "sync_fd image pingpong create semaphore failed: %s\n", vkshare_last_error());
+        if (vkinterop_create_semaphore(a->share, &si, &ab_a[i]) != VK_SUCCESS ||
+            (i < PINGPONG_ITERS - 1 && vkinterop_create_semaphore(b->share, &si, &ba_b[i]) != VK_SUCCESS)) {
+            fprintf(stderr, "sync_fd image pingpong create semaphore failed: %s\n", vkinterop_last_error());
             goto cleanup;
         }
     }
@@ -2880,15 +2880,15 @@ static int run_sync_fd_pingpong_image(app_device_t *a, app_device_t *b,
             goto cleanup;
         }
         int fd_ab = -1;
-        r = vkshare_export_sync_fd(a->share, &ab_a[i], &fd_ab);
+        r = vkinterop_export_sync_fd(a->share, &ab_a[i], &fd_ab);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd image pingpong export A->B[%u] failed: %s\n", i, vkshare_last_error());
+            fprintf(stderr, "sync_fd image pingpong export A->B[%u] failed: %s\n", i, vkinterop_last_error());
             goto cleanup;
         }
-        r = vkshare_import_semaphore(b->share, &si, fd_ab, &ab_b[i]);
+        r = vkinterop_import_semaphore(b->share, &si, fd_ab, &ab_b[i]);
         if (fd_ab >= 0) close(fd_ab);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd image pingpong import A->B[%u] failed: %s\n", i, vkshare_last_error());
+            fprintf(stderr, "sync_fd image pingpong import A->B[%u] failed: %s\n", i, vkinterop_last_error());
             goto cleanup;
         }
         int b_signal = i < PINGPONG_ITERS - 1;
@@ -2909,15 +2909,15 @@ static int run_sync_fd_pingpong_image(app_device_t *a, app_device_t *b,
         }
         if (b_signal) {
             int fd_ba = -1;
-            r = vkshare_export_sync_fd(b->share, &ba_b[i], &fd_ba);
+            r = vkinterop_export_sync_fd(b->share, &ba_b[i], &fd_ba);
             if (r != VK_SUCCESS) {
-                fprintf(stderr, "sync_fd image pingpong export B->A[%u] failed: %s\n", i, vkshare_last_error());
+                fprintf(stderr, "sync_fd image pingpong export B->A[%u] failed: %s\n", i, vkinterop_last_error());
                 goto cleanup;
             }
-            r = vkshare_import_semaphore(a->share, &si, fd_ba, &ba_a[i]);
+            r = vkinterop_import_semaphore(a->share, &si, fd_ba, &ba_a[i]);
             if (fd_ba >= 0) close(fd_ba);
             if (r != VK_SUCCESS) {
-                fprintf(stderr, "sync_fd image pingpong import B->A[%u] failed: %s\n", i, vkshare_last_error());
+                fprintf(stderr, "sync_fd image pingpong import B->A[%u] failed: %s\n", i, vkinterop_last_error());
                 goto cleanup;
             }
         }
@@ -2951,40 +2951,40 @@ cleanup:
     if (cmds_a[0] != VK_NULL_HANDLE) vkFreeCommandBuffers(a->device, a->command_pool, PINGPONG_ITERS, cmds_a);
     if (cmds_b[0] != VK_NULL_HANDLE) vkFreeCommandBuffers(b->device, b->command_pool, PINGPONG_ITERS, cmds_b);
     for (uint32_t i = 0; i < PINGPONG_ITERS; ++i) {
-        if (ab_a[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ab_a[i]);
-        if (ab_b[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ab_b[i]);
-        if (ba_b[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ba_b[i]);
-        if (ba_a[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ba_a[i]);
+        if (ab_a[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ab_a[i]);
+        if (ab_b[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ab_b[i]);
+        if (ba_b[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ba_b[i]);
+        if (ba_a[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ba_a[i]);
     }
     destroy_staging_buffer(b, &down);
     destroy_staging_buffer(a, &up);
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &imported);
+        vkinterop_image_destroy(b->share, &imported);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
 
 static int run_sync_fd_pingpong_buffer(app_device_t *a, app_device_t *b,
-                                       const vkshare_buffer_info_t *config) {
+                                       const vkinterop_buffer_info_t *config) {
     int rc = 1;
     int queues_used = 0;
-    vkshare_buffer_t exported = {0};
-    vkshare_buffer_t imported = {0};
+    vkinterop_buffer_t exported = {0};
+    vkinterop_buffer_t imported = {0};
     staging_buffer_t up = {0};
     staging_buffer_t down = {0};
-    vkshare_semaphore_t ab_a[PINGPONG_ITERS] = {0};
-    vkshare_semaphore_t ab_b[PINGPONG_ITERS] = {0};
-    vkshare_semaphore_t ba_b[PINGPONG_ITERS] = {0};
-    vkshare_semaphore_t ba_a[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ab_a[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ab_b[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ba_b[PINGPONG_ITERS] = {0};
+    vkinterop_semaphore_t ba_a[PINGPONG_ITERS] = {0};
     VkCommandBuffer cmds_a[PINGPONG_ITERS] = {0};
     VkCommandBuffer cmds_b[PINGPONG_ITERS] = {0};
     VkDeviceSize data_size = config->size;
     VkDeviceSize total_size = data_size * PINGPONG_ITERS;
-    vkshare_semaphore_info_t si = {
-        .handle_type = VKSHARE_HANDLE_SYNC_FD,
+    vkinterop_semaphore_info_t si = {
+        .handle_type = VKINTEROP_HANDLE_SYNC_FD,
         .timeline = VK_FALSE,
         .initial_value = 0,
     };
@@ -3006,9 +3006,9 @@ static int run_sync_fd_pingpong_buffer(app_device_t *a, app_device_t *b,
         .size = VK_WHOLE_SIZE,
     });
     for (uint32_t i = 0; i < PINGPONG_ITERS; ++i) {
-        if (vkshare_create_semaphore(a->share, &si, &ab_a[i]) != VK_SUCCESS ||
-            (i < PINGPONG_ITERS - 1 && vkshare_create_semaphore(b->share, &si, &ba_b[i]) != VK_SUCCESS)) {
-            fprintf(stderr, "sync_fd buffer pingpong create semaphore failed: %s\n", vkshare_last_error());
+        if (vkinterop_create_semaphore(a->share, &si, &ab_a[i]) != VK_SUCCESS ||
+            (i < PINGPONG_ITERS - 1 && vkinterop_create_semaphore(b->share, &si, &ba_b[i]) != VK_SUCCESS)) {
+            fprintf(stderr, "sync_fd buffer pingpong create semaphore failed: %s\n", vkinterop_last_error());
             goto cleanup;
         }
     }
@@ -3078,15 +3078,15 @@ static int run_sync_fd_pingpong_buffer(app_device_t *a, app_device_t *b,
             goto cleanup;
         }
         int fd_ab = -1;
-        r = vkshare_export_sync_fd(a->share, &ab_a[i], &fd_ab);
+        r = vkinterop_export_sync_fd(a->share, &ab_a[i], &fd_ab);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd buffer pingpong export A->B[%u] failed: %s\n", i, vkshare_last_error());
+            fprintf(stderr, "sync_fd buffer pingpong export A->B[%u] failed: %s\n", i, vkinterop_last_error());
             goto cleanup;
         }
-        r = vkshare_import_semaphore(b->share, &si, fd_ab, &ab_b[i]);
+        r = vkinterop_import_semaphore(b->share, &si, fd_ab, &ab_b[i]);
         if (fd_ab >= 0) close(fd_ab);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd buffer pingpong import A->B[%u] failed: %s\n", i, vkshare_last_error());
+            fprintf(stderr, "sync_fd buffer pingpong import A->B[%u] failed: %s\n", i, vkinterop_last_error());
             goto cleanup;
         }
         int b_signal = i < PINGPONG_ITERS - 1;
@@ -3107,15 +3107,15 @@ static int run_sync_fd_pingpong_buffer(app_device_t *a, app_device_t *b,
         }
         if (b_signal) {
             int fd_ba = -1;
-            r = vkshare_export_sync_fd(b->share, &ba_b[i], &fd_ba);
+            r = vkinterop_export_sync_fd(b->share, &ba_b[i], &fd_ba);
             if (r != VK_SUCCESS) {
-                fprintf(stderr, "sync_fd buffer pingpong export B->A[%u] failed: %s\n", i, vkshare_last_error());
+                fprintf(stderr, "sync_fd buffer pingpong export B->A[%u] failed: %s\n", i, vkinterop_last_error());
                 goto cleanup;
             }
-            r = vkshare_import_semaphore(a->share, &si, fd_ba, &ba_a[i]);
+            r = vkinterop_import_semaphore(a->share, &si, fd_ba, &ba_a[i]);
             if (fd_ba >= 0) close(fd_ba);
             if (r != VK_SUCCESS) {
-                fprintf(stderr, "sync_fd buffer pingpong import B->A[%u] failed: %s\n", i, vkshare_last_error());
+                fprintf(stderr, "sync_fd buffer pingpong import B->A[%u] failed: %s\n", i, vkinterop_last_error());
                 goto cleanup;
             }
         }
@@ -3149,25 +3149,25 @@ cleanup:
     if (cmds_a[0] != VK_NULL_HANDLE) vkFreeCommandBuffers(a->device, a->command_pool, PINGPONG_ITERS, cmds_a);
     if (cmds_b[0] != VK_NULL_HANDLE) vkFreeCommandBuffers(b->device, b->command_pool, PINGPONG_ITERS, cmds_b);
     for (uint32_t i = 0; i < PINGPONG_ITERS; ++i) {
-        if (ab_a[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ab_a[i]);
-        if (ab_b[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ab_b[i]);
-        if (ba_b[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &ba_b[i]);
-        if (ba_a[i].semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &ba_a[i]);
+        if (ab_a[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ab_a[i]);
+        if (ab_b[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ab_b[i]);
+        if (ba_b[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &ba_b[i]);
+        if (ba_a[i].semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &ba_a[i]);
     }
     destroy_staging_buffer(b, &down);
     destroy_staging_buffer(a, &up);
     if (imported.buffer != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(b->share, &imported);
+        vkinterop_buffer_destroy(b->share, &imported);
     }
     if (exported.buffer != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(a->share, &exported);
+        vkinterop_buffer_destroy(a->share, &exported);
     }
     return rc;
 }
 
-static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_image_info_t *config,
-                             const vkshare_buffer_info_t *buf_config,
-                             const vkshare_caps_t *caps_a, const vkshare_caps_t *caps_b) {
+static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkinterop_image_info_t *config,
+                             const vkinterop_buffer_info_t *buf_config,
+                             const vkinterop_caps_t *caps_a, const vkinterop_caps_t *caps_b) {
     int can_run = caps_a->semaphore_sync_fd_export && caps_a->semaphore_sync_fd_import &&
                   caps_b->semaphore_sync_fd_export && caps_b->semaphore_sync_fd_import;
     if (!can_run) {
@@ -3176,18 +3176,18 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
     }
 
     int rc = 1;
-    vkshare_image_t exported = {0};
-    vkshare_image_t imported = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_image_t imported = {0};
     staging_buffer_t upload = {0};
     staging_buffer_t download = {0};
-    vkshare_semaphore_t sem_a = {0};
-    vkshare_semaphore_t sem_b = {0};
-    vkshare_semaphore_t sem_sig = {0};
+    vkinterop_semaphore_t sem_a = {0};
+    vkinterop_semaphore_t sem_b = {0};
+    vkinterop_semaphore_t sem_sig = {0};
     int sync_fd = -1;
     int queues_used = 0;
     VkDeviceSize data_size = (VkDeviceSize)TEST_WIDTH * TEST_HEIGHT * 4u;
-    vkshare_semaphore_info_t si = {
-        .handle_type = VKSHARE_HANDLE_SYNC_FD,
+    vkinterop_semaphore_info_t si = {
+        .handle_type = VKINTEROP_HANDLE_SYNC_FD,
         .timeline = VK_FALSE,
         .initial_value = 0,
     };
@@ -3211,8 +3211,8 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
         create_staging_buffer(b, data_size, &download) != 0) {
         goto cleanup;
     }
-    if (vkshare_create_semaphore(a->share, &si, &sem_a) != VK_SUCCESS) {
-        fprintf(stderr, "sync_fd vkshare_create_semaphore failed: %s\n", vkshare_last_error());
+    if (vkinterop_create_semaphore(a->share, &si, &sem_a) != VK_SUCCESS) {
+        fprintf(stderr, "sync_fd vkinterop_create_semaphore failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
@@ -3278,15 +3278,15 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
         fprintf(stderr, "sync_fd t1 submit A failed\n");
         goto cleanup;
     }
-    if (vkshare_export_sync_fd(a->share, &sem_a, &sync_fd) != VK_SUCCESS) {
-        fprintf(stderr, "sync_fd t1 export failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_sync_fd(a->share, &sem_a, &sync_fd) != VK_SUCCESS) {
+        fprintf(stderr, "sync_fd t1 export failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
     if (sync_fd >= 0 && require_cloexec(sync_fd, "exported sync_fd semaphore") != 0) {
         goto cleanup;
     }
-    if (vkshare_import_semaphore(b->share, &si, sync_fd, &sem_b) != VK_SUCCESS) {
-        fprintf(stderr, "sync_fd t1 import failed: %s\n", vkshare_last_error());
+    if (vkinterop_import_semaphore(b->share, &si, sync_fd, &sem_b) != VK_SUCCESS) {
+        fprintf(stderr, "sync_fd t1 import failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
     if (vkQueueSubmit(b->queue, 1, &(VkSubmitInfo){
@@ -3328,13 +3328,13 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
     printf("[ok] SYNC_FD single-pass export/import + FD_CLOEXEC + poll() readiness\n");
 
     /* Test 2: fd == -1 (already signaled) import via both entry points. */
-    if (vkshare_import_semaphore(b->share, &si, -1, &sem_sig) != VK_SUCCESS) {
-        fprintf(stderr, "sync_fd vkshare_import_semaphore(-1) failed: %s\n", vkshare_last_error());
+    if (vkinterop_import_semaphore(b->share, &si, -1, &sem_sig) != VK_SUCCESS) {
+        fprintf(stderr, "sync_fd vkinterop_import_semaphore(-1) failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
     for (int pass = 0; pass < 2; ++pass) {
-        if (pass == 1 && vkshare_import_sync_fd(b->share, &sem_sig, -1) != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd vkshare_import_sync_fd(-1) failed: %s\n", vkshare_last_error());
+        if (pass == 1 && vkinterop_import_sync_fd(b->share, &sem_sig, -1) != VK_SUCCESS) {
+            fprintf(stderr, "sync_fd vkinterop_import_sync_fd(-1) failed: %s\n", vkinterop_last_error());
             goto cleanup;
         }
         if (vkResetCommandPool(b->device, b->command_pool, 0) != VK_SUCCESS) goto cleanup;
@@ -3354,7 +3354,7 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
         }
         if (wait_fence(b->device, b->fence, "sync_fd fd==-1") != 0) goto cleanup;
     }
-    vkshare_semaphore_destroy(b->share, &sem_sig);
+    vkinterop_semaphore_destroy(b->share, &sem_sig);
     printf("[ok] SYNC_FD fd == -1 already-signaled import (both APIs)\n");
 
     /* Test 3: reusable semaphore pair across 4 fence-delimited passes. */
@@ -3416,12 +3416,12 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
             }, a->fence) != VK_SUCCESS) {
             goto cleanup;
         }
-        if (vkshare_export_sync_fd(a->share, &sem_a, &sync_fd) != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd reuse export failed (pass %u): %s\n", pass, vkshare_last_error());
+        if (vkinterop_export_sync_fd(a->share, &sem_a, &sync_fd) != VK_SUCCESS) {
+            fprintf(stderr, "sync_fd reuse export failed (pass %u): %s\n", pass, vkinterop_last_error());
             goto cleanup;
         }
-        if (vkshare_import_sync_fd(b->share, &sem_b, sync_fd) != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd reuse import failed (pass %u): %s\n", pass, vkshare_last_error());
+        if (vkinterop_import_sync_fd(b->share, &sem_b, sync_fd) != VK_SUCCESS) {
+            fprintf(stderr, "sync_fd reuse import failed (pass %u): %s\n", pass, vkinterop_last_error());
             goto cleanup;
         }
         if (sync_fd >= 0) {
@@ -3468,9 +3468,9 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
     }
 
     /* Test 5: FD leak check (100 submit/export/import/close cycles) + bad fd rejection. */
-    if (vkshare_import_sync_fd(b->share, &sem_b, -2) == VK_SUCCESS ||
-        vkshare_last_error()[0] == '\0') {
-        fprintf(stderr, "expected vkshare_import_sync_fd(-2) to fail loudly\n");
+    if (vkinterop_import_sync_fd(b->share, &sem_b, -2) == VK_SUCCESS ||
+        vkinterop_last_error()[0] == '\0') {
+        fprintf(stderr, "expected vkinterop_import_sync_fd(-2) to fail loudly\n");
         goto cleanup;
     }
     int fds_before = count_open_fds();
@@ -3496,12 +3496,12 @@ static int run_sync_fd_suite(app_device_t *a, app_device_t *b, const vkshare_ima
             }, a->fence) != VK_SUCCESS) {
             goto cleanup;
         }
-        if (vkshare_export_sync_fd(a->share, &sem_a, &sync_fd) != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd leak export[%d] failed: %s\n", i, vkshare_last_error());
+        if (vkinterop_export_sync_fd(a->share, &sem_a, &sync_fd) != VK_SUCCESS) {
+            fprintf(stderr, "sync_fd leak export[%d] failed: %s\n", i, vkinterop_last_error());
             goto cleanup;
         }
-        if (vkshare_import_sync_fd(b->share, &sem_b, sync_fd) != VK_SUCCESS) {
-            fprintf(stderr, "sync_fd leak import[%d] failed: %s\n", i, vkshare_last_error());
+        if (vkinterop_import_sync_fd(b->share, &sem_b, sync_fd) != VK_SUCCESS) {
+            fprintf(stderr, "sync_fd leak import[%d] failed: %s\n", i, vkinterop_last_error());
             goto cleanup;
         }
         if (sync_fd >= 0) {
@@ -3537,16 +3537,16 @@ cleanup:
         vkQueueWaitIdle(a->queue);
         vkQueueWaitIdle(b->queue);
     }
-    if (sem_sig.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &sem_sig);
-    if (sem_b.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(b->share, &sem_b);
-    if (sem_a.semaphore != VK_NULL_HANDLE) vkshare_semaphore_destroy(a->share, &sem_a);
+    if (sem_sig.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &sem_sig);
+    if (sem_b.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(b->share, &sem_b);
+    if (sem_a.semaphore != VK_NULL_HANDLE) vkinterop_semaphore_destroy(a->share, &sem_a);
     destroy_staging_buffer(b, &download);
     destroy_staging_buffer(a, &upload);
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &imported);
+        vkinterop_image_destroy(b->share, &imported);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
@@ -3628,8 +3628,8 @@ static int recv_buf_header_with_fds(int sock_fd, ipc_buffer_header_t *header,
 static int run_buffer_ipc_consumer(int sock_fd) {
     setvbuf(stdout, NULL, _IONBF, 0);
     set_socket_timeout(sock_fd, 30);
-    vkshare_buffer_t imported = {0};
-    vkshare_semaphore_t semaphore = {0};
+    vkinterop_buffer_t imported = {0};
+    vkinterop_semaphore_t semaphore = {0};
     staging_buffer_t download = {0};
     app_device_t b = {0};
     VkInstance instance = VK_NULL_HANDLE;
@@ -3669,18 +3669,18 @@ static int run_buffer_ipc_consumer(int sock_fd) {
         create_app_device(instance, physical_device, queue_family, "ipc-buffer-consumer", &b) != 0) {
         goto cleanup;
     }
-    vkshare_buffer_info_t info = {
+    vkinterop_buffer_info_t info = {
         .size = (VkDeviceSize)header.size,
         .usage = (VkBufferUsageFlags)header.usage,
-        .handle_type = (vkshare_handle_type_t)header.handle_type,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = (vkinterop_handle_type_t)header.handle_type,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = (VkBufferCreateFlags)header.flags,
     };
-    VkResult r = vkshare_import_buffer(b.share, &info, buf_fd, &imported);
+    VkResult r = vkinterop_import_buffer(b.share, &info, buf_fd, &imported);
     close(buf_fd);
     buf_fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[ipc-buffer-consumer] vkshare_import_buffer failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "[ipc-buffer-consumer] vkinterop_import_buffer failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (imported.size != (VkDeviceSize)header.size || imported.allocation_size < (VkDeviceSize)header.size) {
@@ -3690,17 +3690,17 @@ static int run_buffer_ipc_consumer(int sock_fd) {
         goto cleanup;
     }
     if (header.use_semaphore) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_import_semaphore(b.share, &sem_info, sem_fd, &semaphore);
+        r = vkinterop_import_semaphore(b.share, &sem_info, sem_fd, &semaphore);
         close(sem_fd);
         sem_fd = -1;
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[ipc-buffer-consumer] vkshare_import_semaphore failed: %d (%s)\n", (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[ipc-buffer-consumer] vkinterop_import_semaphore failed: %d (%s)\n", (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
     }
@@ -3778,10 +3778,10 @@ cleanup:
     if (sem_fd >= 0) close(sem_fd);
     destroy_staging_buffer(&b, &download);
     if (semaphore.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(b.share, &semaphore);
+        vkinterop_semaphore_destroy(b.share, &semaphore);
     }
     if (imported.buffer != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(b.share, &imported);
+        vkinterop_buffer_destroy(b.share, &imported);
     }
     destroy_app_device(&b);
     destroy_instance(instance);
@@ -3789,7 +3789,7 @@ cleanup:
     return rc;
 }
 
-static int run_buffer_ipc_producer(app_device_t *a, const vkshare_buffer_info_t *config) {
+static int run_buffer_ipc_producer(app_device_t *a, const vkinterop_buffer_info_t *config) {
     int sv[2] = {-1, -1};
     pid_t child_pid = -1;
     int rc = 1;
@@ -3797,8 +3797,8 @@ static int run_buffer_ipc_producer(app_device_t *a, const vkshare_buffer_info_t 
     int sem_fd = -1;
     int child_reaped = 0;
     int submitted = 0;
-    vkshare_buffer_t exported = {0};
-    vkshare_semaphore_t sem_a = {0};
+    vkinterop_buffer_t exported = {0};
+    vkinterop_semaphore_t sem_a = {0};
     staging_buffer_t upload = {0};
 
     if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
@@ -3815,33 +3815,33 @@ static int run_buffer_ipc_producer(app_device_t *a, const vkshare_buffer_info_t 
         close(sv[0]);
         char fd_arg[32];
         snprintf(fd_arg, sizeof(fd_arg), "%d", sv[1]);
-        execl("/proc/self/exe", "vkshare_test", "--ipc-buffer-consumer", fd_arg, (char *)NULL);
+        execl("/proc/self/exe", "vkinterop_test", "--ipc-buffer-consumer", fd_arg, (char *)NULL);
         fprintf(stderr, "execl buffer consumer failed: %s\n", strerror(errno));
         _exit(127);
     }
     close(sv[1]);
     sv[1] = -1;
 
-    VkResult r = vkshare_export_buffer(a->share, config, &exported, &buf_fd);
+    VkResult r = vkinterop_export_buffer(a->share, config, &exported, &buf_fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "IPC export buffer failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "IPC export buffer failed: %d (%s)\n", (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (require_cloexec(buf_fd, "IPC exported buffer") != 0) {
         goto cleanup;
     }
-    vkshare_caps_t caps = {0};
-    vkshare_device_caps(a->share, &caps);
+    vkinterop_caps_t caps = {0};
+    vkinterop_device_caps(a->share, &caps);
     int use_semaphore = caps.semaphore_opaque_fd_export && caps.semaphore_opaque_fd_import;
     if (use_semaphore) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
+        r = vkinterop_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "IPC export semaphore failed: %d (%s)\n", (int)r, vkshare_last_error());
+            fprintf(stderr, "IPC export semaphore failed: %d (%s)\n", (int)r, vkinterop_last_error());
             goto cleanup;
         }
         if (require_cloexec(sem_fd, "IPC exported semaphore") != 0) {
@@ -3962,10 +3962,10 @@ cleanup:
     }
     destroy_staging_buffer(a, &upload);
     if (sem_a.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(a->share, &sem_a);
+        vkinterop_semaphore_destroy(a->share, &sem_a);
     }
     if (exported.buffer != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_buffer_destroy(a->share, &exported);
+        vkinterop_buffer_destroy(a->share, &exported);
     }
     return rc;
 }
@@ -4020,24 +4020,24 @@ static size_t count_nv12_mismatches(const uint8_t *buf) {
 }
 
 static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
-                                    const vkshare_image_info_t *export_info, int use_semaphores,
+                                    const vkinterop_image_info_t *export_info, int use_semaphores,
                                     const char *config_label) {
     int rc = 1;
-    vkshare_image_t exported = {0};
-    vkshare_image_t imported = {0};
-    vkshare_image_t rejected = {0};
+    vkinterop_image_t exported = {0};
+    vkinterop_image_t imported = {0};
+    vkinterop_image_t rejected = {0};
     staging_buffer_t upload = {0};
     staging_buffer_t download = {0};
-    vkshare_semaphore_t sem_a = {0};
-    vkshare_semaphore_t sem_b = {0};
+    vkinterop_semaphore_t sem_a = {0};
+    vkinterop_semaphore_t sem_b = {0};
     int image_fd = -1;
     int sem_fd = -1;
     VkResult r;
 
-    r = vkshare_export_image(a->share, export_info, &exported, &image_fd);
+    r = vkinterop_export_image(a->share, export_info, &exported, &image_fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[%s] vkshare_export_image failed: %d (%s)\n", config_label, (int)r,
-                vkshare_last_error());
+        fprintf(stderr, "[%s] vkinterop_export_image failed: %d (%s)\n", config_label, (int)r,
+                vkinterop_last_error());
         goto cleanup;
     }
     if (exported.image == VK_NULL_HANDLE || exported.memory == VK_NULL_HANDLE || image_fd < 0) {
@@ -4048,7 +4048,7 @@ static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
         goto cleanup;
     }
     if (export_info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
-        export_info->drm_modifier != VKSHARE_DRM_MODIFIER_AUTO &&
+        export_info->drm_modifier != VKINTEROP_DRM_MODIFIER_AUTO &&
         exported.drm_modifier != export_info->drm_modifier) {
         fprintf(stderr, "[%s] exported modifier 0x%llx != requested 0x%llx\n", config_label,
                 (unsigned long long)exported.drm_modifier,
@@ -4081,7 +4081,7 @@ static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
             VkDeviceSize pi_end = exported.plane_layouts[pi].offset + exported.plane_layouts[pi].size;
             VkDeviceSize pj_end = exported.plane_layouts[pj].offset + exported.plane_layouts[pj].size;
             if (exported.plane_layouts[pi].offset < pj_end && exported.plane_layouts[pj].offset < pi_end) {
-                if (env_truthy("VKSHARE_REQUIRE_MULTIPLANE")) {
+                if (env_truthy("VKINTEROP_REQUIRE_MULTIPLANE")) {
                     fprintf(stderr,
                             "[%s] driver reported overlapping memory-plane layouts: plane%u(off=%llu size=%llu) "
                             "plane%u(off=%llu size=%llu)\n",
@@ -4104,14 +4104,14 @@ static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
     }
 
     /* Multi-plane import without producer plane layouts must fail loudly. */
-    vkshare_image_info_t bad_import;
+    vkinterop_image_info_t bad_import;
     build_import_info(&bad_import, export_info, &exported);
     bad_import.plane_count = 0;
     memset(bad_import.plane_layouts, 0, sizeof(bad_import.plane_layouts));
-    r = vkshare_import_image(b->share, &bad_import, image_fd, &rejected);
-    if (r != VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT || vkshare_last_error()[0] == '\0') {
+    r = vkinterop_import_image(b->share, &bad_import, image_fd, &rejected);
+    if (r != VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT || vkinterop_last_error()[0] == '\0') {
         fprintf(stderr, "[%s] multi-plane import without layouts was not rejected loudly (r=%d, err=%s)\n",
-                config_label, (int)r, vkshare_last_error());
+                config_label, (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (rejected.image != VK_NULL_HANDLE || rejected.memory != VK_NULL_HANDLE) {
@@ -4120,10 +4120,10 @@ static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
     }
     build_import_info(&bad_import, export_info, &exported);
     bad_import.plane_count = 1;
-    r = vkshare_import_image(b->share, &bad_import, image_fd, &rejected);
-    if (r != VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT || vkshare_last_error()[0] == '\0') {
+    r = vkinterop_import_image(b->share, &bad_import, image_fd, &rejected);
+    if (r != VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT || vkinterop_last_error()[0] == '\0') {
         fprintf(stderr, "[%s] mismatched multi-plane plane_count was not rejected loudly (r=%d, err=%s)\n",
-                config_label, (int)r, vkshare_last_error());
+                config_label, (int)r, vkinterop_last_error());
         goto cleanup;
     }
     if (rejected.image != VK_NULL_HANDLE || rejected.memory != VK_NULL_HANDLE) {
@@ -4131,14 +4131,14 @@ static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
         goto cleanup;
     }
 
-    vkshare_image_info_t import_info;
+    vkinterop_image_info_t import_info;
     build_import_info(&import_info, export_info, &exported);
-    r = vkshare_import_image(b->share, &import_info, image_fd, &imported);
+    r = vkinterop_import_image(b->share, &import_info, image_fd, &imported);
     close(image_fd);
     image_fd = -1;
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[%s] vkshare_import_image failed: %d (%s)\n", config_label, (int)r,
-                vkshare_last_error());
+        fprintf(stderr, "[%s] vkinterop_import_image failed: %d (%s)\n", config_label, (int)r,
+                vkinterop_last_error());
         goto cleanup;
     }
     if (imported.image == VK_NULL_HANDLE || imported.memory == VK_NULL_HANDLE) {
@@ -4181,21 +4181,21 @@ static int run_multiplane_roundtrip(app_device_t *a, app_device_t *b,
     vkFlushMappedMemoryRanges(a->device, 1, &flush_range);
 
     if (use_semaphores) {
-        vkshare_semaphore_info_t sem_info = {
-            .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        vkinterop_semaphore_info_t sem_info = {
+            .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        r = vkshare_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
+        r = vkinterop_export_semaphore(a->share, &sem_info, &sem_a, &sem_fd);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[%s] vkshare_export_semaphore failed: %d (%s)\n", config_label, (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[%s] vkinterop_export_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
-        r = vkshare_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
+        r = vkinterop_import_semaphore(b->share, &sem_info, sem_fd, &sem_b);
         if (r != VK_SUCCESS) {
-            fprintf(stderr, "[%s] vkshare_import_semaphore failed: %d (%s)\n", config_label, (int)r,
-                    vkshare_last_error());
+            fprintf(stderr, "[%s] vkinterop_import_semaphore failed: %d (%s)\n", config_label, (int)r,
+                    vkinterop_last_error());
             goto cleanup;
         }
         close(sem_fd);
@@ -4385,32 +4385,32 @@ cleanup:
         close(image_fd);
     }
     if (sem_a.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(a->share, &sem_a);
+        vkinterop_semaphore_destroy(a->share, &sem_a);
     }
     if (sem_b.semaphore != VK_NULL_HANDLE) {
-        vkshare_semaphore_destroy(b->share, &sem_b);
+        vkinterop_semaphore_destroy(b->share, &sem_b);
     }
     destroy_staging_buffer(b, &download);
     destroy_staging_buffer(a, &upload);
     if (rejected.image != VK_NULL_HANDLE || rejected.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &rejected);
+        vkinterop_image_destroy(b->share, &rejected);
     }
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(b->share, &imported);
+        vkinterop_image_destroy(b->share, &imported);
     }
     if (exported.image != VK_NULL_HANDLE || exported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(a->share, &exported);
+        vkinterop_image_destroy(a->share, &exported);
     }
     return rc;
 }
 
 static int run_multiplane_suite(app_device_t *a, app_device_t *b,
-                                const vkshare_caps_t *caps_a, const vkshare_caps_t *caps_b) {
+                                const vkinterop_caps_t *caps_a, const vkinterop_caps_t *caps_b) {
     if (!caps_a->external_memory_fd || !caps_b->external_memory_fd ||
         !caps_a->external_memory_dma_buf || !caps_b->external_memory_dma_buf ||
         !caps_a->image_drm_format_modifier || !caps_b->image_drm_format_modifier) {
-        if (env_truthy("VKSHARE_REQUIRE_MULTIPLANE")) {
-            fprintf(stderr, "VKSHARE_REQUIRE_MULTIPLANE=1 but DMA-BUF/DRM-modifier interop is unavailable\n");
+        if (env_truthy("VKINTEROP_REQUIRE_MULTIPLANE")) {
+            fprintf(stderr, "VKINTEROP_REQUIRE_MULTIPLANE=1 but DMA-BUF/DRM-modifier interop is unavailable\n");
             return 1;
         }
         printf("[skip] multi-plane NV12 test skipped: DMA-BUF/DRM-modifier interop unavailable\n");
@@ -4424,14 +4424,14 @@ static int run_multiplane_suite(app_device_t *a, app_device_t *b,
     int modifier_count = 0;
 
     uint64_t tiled = 0;
-    if (vkshare_find_drm_modifier(a->share, NV12_FORMAT, NV12_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+    if (vkinterop_find_drm_modifier(a->share, NV12_FORMAT, NV12_USAGE, VKINTEROP_HANDLE_DMA_BUF, both,
                                   VK_FALSE, &tiled) == VK_SUCCESS) {
         modifiers[modifier_count] = tiled;
-        labels[modifier_count] = tiled == VKSHARE_DRM_MODIFIER_LINEAR ? "multi-plane-linear" : "multi-plane-tiled";
+        labels[modifier_count] = tiled == VKINTEROP_DRM_MODIFIER_LINEAR ? "multi-plane-linear" : "multi-plane-tiled";
         ++modifier_count;
     }
     uint64_t linear = 0;
-    if (vkshare_find_drm_modifier(a->share, NV12_FORMAT, NV12_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+    if (vkinterop_find_drm_modifier(a->share, NV12_FORMAT, NV12_USAGE, VKINTEROP_HANDLE_DMA_BUF, both,
                                   VK_TRUE, &linear) == VK_SUCCESS) {
         if (modifier_count == 0 || linear != modifiers[0]) {
             modifiers[modifier_count] = linear;
@@ -4440,8 +4440,8 @@ static int run_multiplane_suite(app_device_t *a, app_device_t *b,
         }
     }
     if (modifier_count == 0) {
-        if (env_truthy("VKSHARE_REQUIRE_MULTIPLANE")) {
-            fprintf(stderr, "VKSHARE_REQUIRE_MULTIPLANE=1 but no NV12 DRM format modifier was found\n");
+        if (env_truthy("VKINTEROP_REQUIRE_MULTIPLANE")) {
+            fprintf(stderr, "VKINTEROP_REQUIRE_MULTIPLANE=1 but no NV12 DRM format modifier was found\n");
             return 1;
         }
         printf("[skip] multi-plane NV12 test skipped: no NV12 DRM format modifier available\n");
@@ -4452,21 +4452,21 @@ static int run_multiplane_suite(app_device_t *a, app_device_t *b,
                          caps_b->semaphore_opaque_fd_export && caps_b->semaphore_opaque_fd_import;
     for (int i = 0; i < modifier_count; ++i) {
         uint32_t modifier_planes = 0;
-        if (vkshare_query_drm_modifier_planes(a->share, NV12_FORMAT, modifiers[i], &modifier_planes) != VK_SUCCESS ||
+        if (vkinterop_query_drm_modifier_planes(a->share, NV12_FORMAT, modifiers[i], &modifier_planes) != VK_SUCCESS ||
             modifier_planes != 2) {
-            fprintf(stderr, "[%s] vkshare_query_drm_modifier_planes failed: %s (planes=%u)\n", labels[i],
-                    vkshare_last_error(), modifier_planes);
+            fprintf(stderr, "[%s] vkinterop_query_drm_modifier_planes failed: %s (planes=%u)\n", labels[i],
+                    vkinterop_last_error(), modifier_planes);
             return 1;
         }
-        vkshare_image_info_t info = {
+        vkinterop_image_info_t info = {
             .width = NV12_WIDTH,
             .height = NV12_HEIGHT,
             .format = NV12_FORMAT,
             .usage = NV12_USAGE,
             .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
             .drm_modifier = modifiers[i],
-            .handle_type = VKSHARE_HANDLE_DMA_BUF,
-            .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+            .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+            .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
             .flags = 0,
             .plane_count = 0,
         };
@@ -4516,10 +4516,10 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
 
-    vkshare_caps_t caps_a = {0};
-    vkshare_caps_t caps_b = {0};
-    if (vkshare_device_caps(a.share, &caps_a) != VK_SUCCESS || vkshare_device_caps(b.share, &caps_b) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_caps failed: %s\n", vkshare_last_error());
+    vkinterop_caps_t caps_a = {0};
+    vkinterop_caps_t caps_b = {0};
+    if (vkinterop_device_caps(a.share, &caps_a) != VK_SUCCESS || vkinterop_device_caps(b.share, &caps_b) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_device_caps failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
     printf("[info] caps: ext_mem_fd=%u ext_sem_fd=%u dma_buf=%u drm_modifier=%u "
@@ -4533,8 +4533,8 @@ int main(int argc, char **argv) {
            caps_a.timeline_semaphore);
 
     if (!caps_a.external_memory_fd || !caps_b.external_memory_fd) {
-        if (env_truthy("VKSHARE_REQUIRE_INTEROP")) {
-            fprintf(stderr, "VKSHARE_REQUIRE_INTEROP=1 but VK_KHR_external_memory_fd is not enabled\n");
+        if (env_truthy("VKINTEROP_REQUIRE_INTEROP")) {
+            fprintf(stderr, "VKINTEROP_REQUIRE_INTEROP=1 but VK_KHR_external_memory_fd is not enabled\n");
             goto cleanup;
         }
         printf("[skip] interop image tests skipped: VK_KHR_external_memory_fd not enabled\n");
@@ -4546,23 +4546,23 @@ int main(int argc, char **argv) {
         if (run_multiplane_suite(&a, &b, &caps_a, &caps_b) != 0) {
             goto cleanup;
         }
-        if (check_validation_clean("vkshare_test --multi-plane") != 0) {
+        if (check_validation_clean("vkinterop_test --multi-plane") != 0) {
             goto cleanup;
         }
-        printf("vkshare multi-plane test PASSED\n");
+        printf("vkinterop multi-plane test PASSED\n");
         rc = 0;
         goto cleanup;
     }
 
-    vkshare_image_info_t configs[3];
+    vkinterop_image_info_t configs[3];
     const char *labels[3];
     int config_count = 0;
     if (select_image_configs(a.share, &caps_a, configs, labels, &config_count) != 0) {
         goto cleanup;
     }
     if (config_count == 0) {
-        if (env_truthy("VKSHARE_REQUIRE_INTEROP")) {
-            fprintf(stderr, "VKSHARE_REQUIRE_INTEROP=1 but no exportable/importable image configuration was found\n");
+        if (env_truthy("VKINTEROP_REQUIRE_INTEROP")) {
+            fprintf(stderr, "VKINTEROP_REQUIRE_INTEROP=1 but no exportable/importable image configuration was found\n");
             goto cleanup;
         }
         printf("[skip] no supported shareable image configuration on this device\n");
@@ -4570,7 +4570,7 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
 
-    vkshare_buffer_info_t buf_configs[2];
+    vkinterop_buffer_info_t buf_configs[2];
     const char *buf_labels[2];
     int buf_config_count = 0;
     if (select_buffer_configs(a.share, &caps_a, buf_configs, buf_labels, &buf_config_count) != 0) {
@@ -4581,14 +4581,14 @@ int main(int argc, char **argv) {
         if (run_ipc_producer(&a, &configs[0]) != 0) {
             goto cleanup;
         }
-        printf("vkshare IPC test PASSED\n");
+        printf("vkinterop IPC test PASSED\n");
         rc = 0;
         goto cleanup;
     }
     if (ipc_buffer_only) {
         if (buf_config_count == 0) {
-            if (env_truthy("VKSHARE_REQUIRE_INTEROP")) {
-                fprintf(stderr, "VKSHARE_REQUIRE_INTEROP=1 but no exportable/importable buffer configuration was found\n");
+            if (env_truthy("VKINTEROP_REQUIRE_INTEROP")) {
+                fprintf(stderr, "VKINTEROP_REQUIRE_INTEROP=1 but no exportable/importable buffer configuration was found\n");
                 goto cleanup;
             }
             printf("[skip] buffer IPC test skipped: no shareable buffer configuration\n");
@@ -4598,7 +4598,7 @@ int main(int argc, char **argv) {
         if (run_buffer_ipc_producer(&a, &buf_configs[0]) != 0) {
             goto cleanup;
         }
-        printf("vkshare buffer IPC test PASSED\n");
+        printf("vkinterop buffer IPC test PASSED\n");
         rc = 0;
         goto cleanup;
     }
@@ -4607,10 +4607,10 @@ int main(int argc, char **argv) {
                                &caps_a, &caps_b) != 0) {
             goto cleanup;
         }
-        if (check_validation_clean("vkshare_test --timeline") != 0) {
+        if (check_validation_clean("vkinterop_test --timeline") != 0) {
             goto cleanup;
         }
-        printf("vkshare timeline test PASSED\n");
+        printf("vkinterop timeline test PASSED\n");
         rc = 0;
         goto cleanup;
     }
@@ -4619,10 +4619,10 @@ int main(int argc, char **argv) {
                               &caps_a, &caps_b) != 0) {
             goto cleanup;
         }
-        if (check_validation_clean("vkshare_test --sync-fd") != 0) {
+        if (check_validation_clean("vkinterop_test --sync-fd") != 0) {
             goto cleanup;
         }
-        printf("vkshare sync_fd test PASSED\n");
+        printf("vkinterop sync_fd test PASSED\n");
         rc = 0;
         goto cleanup;
     }
@@ -4651,8 +4651,8 @@ int main(int argc, char **argv) {
     }
 
     if (buf_config_count == 0) {
-        if (env_truthy("VKSHARE_REQUIRE_INTEROP")) {
-            fprintf(stderr, "VKSHARE_REQUIRE_INTEROP=1 but no exportable/importable buffer configuration was found\n");
+        if (env_truthy("VKINTEROP_REQUIRE_INTEROP")) {
+            fprintf(stderr, "VKINTEROP_REQUIRE_INTEROP=1 but no exportable/importable buffer configuration was found\n");
             goto cleanup;
         }
         printf("[skip] buffer tests skipped: no shareable buffer configuration\n");
@@ -4674,7 +4674,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    vkshare_image_info_t base_info = default_image_info();
+    vkinterop_image_info_t base_info = default_image_info();
 
     /* Loud error paths. */
     {
@@ -4682,24 +4682,24 @@ int main(int argc, char **argv) {
             const VkExternalMemoryFeatureFlags both =
                 VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
             uint64_t nv12_modifier = 0;
-            if (vkshare_find_drm_modifier(a.share, NV12_FORMAT, NV12_USAGE, VKSHARE_HANDLE_DMA_BUF, both,
+            if (vkinterop_find_drm_modifier(a.share, NV12_FORMAT, NV12_USAGE, VKINTEROP_HANDLE_DMA_BUF, both,
                                           VK_FALSE, &nv12_modifier) == VK_SUCCESS) {
-                vkshare_image_info_t disjoint = {
+                vkinterop_image_info_t disjoint = {
                     .width = NV12_WIDTH,
                     .height = NV12_HEIGHT,
                     .format = NV12_FORMAT,
                     .usage = NV12_USAGE,
                     .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
                     .drm_modifier = nv12_modifier,
-                    .handle_type = VKSHARE_HANDLE_DMA_BUF,
-                    .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+                    .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+                    .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
                     .flags = VK_IMAGE_CREATE_DISJOINT_BIT,
                     .plane_count = 0,
                 };
-                vkshare_image_t bad_image = {0};
+                vkinterop_image_t bad_image = {0};
                 int bad_fd = -1;
-                VkResult br = vkshare_export_image(a.share, &disjoint, &bad_image, &bad_fd);
-                if (br != VK_ERROR_FEATURE_NOT_PRESENT || vkshare_last_error()[0] == '\0') {
+                VkResult br = vkinterop_export_image(a.share, &disjoint, &bad_image, &bad_fd);
+                if (br != VK_ERROR_FEATURE_NOT_PRESENT || vkinterop_last_error()[0] == '\0') {
                     fprintf(stderr, "expected disjoint multi-plane export to fail loudly\n");
                     if (bad_fd >= 0) {
                         close(bad_fd);
@@ -4711,115 +4711,115 @@ int main(int argc, char **argv) {
                 }
                 printf("[ok] disjoint multi-plane image rejected\n");
             }
-            vkshare_image_info_t too_many = base_info;
+            vkinterop_image_info_t too_many = base_info;
             too_many.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
-            too_many.drm_modifier = VKSHARE_DRM_MODIFIER_LINEAR;
-            too_many.plane_count = VKSHARE_MAX_IMAGE_PLANES + 1u;
+            too_many.drm_modifier = VKINTEROP_DRM_MODIFIER_LINEAR;
+            too_many.plane_count = VKINTEROP_MAX_IMAGE_PLANES + 1u;
             VkExternalMemoryFeatureFlags features = 0;
-            if (vkshare_query_image_support(a.share, &too_many, &features) == VK_SUCCESS ||
-                vkshare_last_error()[0] == '\0') {
-                fprintf(stderr, "expected plane_count > VKSHARE_MAX_IMAGE_PLANES to fail loudly\n");
+            if (vkinterop_query_image_support(a.share, &too_many, &features) == VK_SUCCESS ||
+                vkinterop_last_error()[0] == '\0') {
+                fprintf(stderr, "expected plane_count > VKINTEROP_MAX_IMAGE_PLANES to fail loudly\n");
                 goto cleanup;
             }
             uint32_t query_planes = 0;
-            if (vkshare_query_drm_modifier_planes(a.share, TEST_FORMAT, VKSHARE_DRM_MODIFIER_AUTO,
+            if (vkinterop_query_drm_modifier_planes(a.share, TEST_FORMAT, VKINTEROP_DRM_MODIFIER_AUTO,
                                                   &query_planes) == VK_SUCCESS ||
-                vkshare_last_error()[0] == '\0') {
+                vkinterop_last_error()[0] == '\0') {
                 fprintf(stderr, "expected AUTO modifier plane query to fail loudly\n");
                 goto cleanup;
             }
         }
 
-        vkshare_semaphore_info_t bad_sem = {
-            .handle_type = VKSHARE_HANDLE_DMA_BUF,
+        vkinterop_semaphore_info_t bad_sem = {
+            .handle_type = VKINTEROP_HANDLE_DMA_BUF,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        vkshare_semaphore_t bad = {0};
+        vkinterop_semaphore_t bad = {0};
         int bad_fd = -1;
-        if (vkshare_export_semaphore(a.share, &bad_sem, &bad, &bad_fd) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_export_semaphore(a.share, &bad_sem, &bad, &bad_fd) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected DMA_BUF semaphore export to fail loudly\n");
             goto cleanup;
         }
-        vkshare_image_t bad_image = {0};
-        if (vkshare_import_image(b.share, &base_info, -1, &bad_image) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        vkinterop_image_t bad_image = {0};
+        if (vkinterop_import_image(b.share, &base_info, -1, &bad_image) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected import with fd=-1 to fail loudly\n");
             goto cleanup;
         }
-        vkshare_image_info_t zero = base_info;
+        vkinterop_image_info_t zero = base_info;
         zero.width = 0;
         VkExternalMemoryFeatureFlags f = 0;
-        if (vkshare_query_image_support(a.share, &zero, &f) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_query_image_support(a.share, &zero, &f) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected zero-width query to fail loudly\n");
             goto cleanup;
         }
         uint64_t mod = 0;
-        if (vkshare_find_drm_modifier(a.share, VK_FORMAT_UNDEFINED, TEST_USAGE, VKSHARE_HANDLE_DMA_BUF, 0,
+        if (vkinterop_find_drm_modifier(a.share, VK_FORMAT_UNDEFINED, TEST_USAGE, VKINTEROP_HANDLE_DMA_BUF, 0,
                                       VK_TRUE, &mod) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected undefined-format modifier lookup to fail loudly\n");
             goto cleanup;
         }
-        vkshare_image_info_t sync_img = base_info;
-        sync_img.handle_type = VKSHARE_HANDLE_SYNC_FD;
-        if (vkshare_query_image_support(a.share, &sync_img, &f) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        vkinterop_image_info_t sync_img = base_info;
+        sync_img.handle_type = VKINTEROP_HANDLE_SYNC_FD;
+        if (vkinterop_query_image_support(a.share, &sync_img, &f) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected SYNC_FD image query to fail loudly\n");
             goto cleanup;
         }
-        vkshare_buffer_info_t sync_buf = default_buffer_info(VKSHARE_HANDLE_SYNC_FD);
-        if (vkshare_query_buffer_support(a.share, &sync_buf, &f) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        vkinterop_buffer_info_t sync_buf = default_buffer_info(VKINTEROP_HANDLE_SYNC_FD);
+        if (vkinterop_query_buffer_support(a.share, &sync_buf, &f) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected SYNC_FD buffer query to fail loudly\n");
             goto cleanup;
         }
-        vkshare_semaphore_info_t sync_sem = {
-            .handle_type = VKSHARE_HANDLE_SYNC_FD,
+        vkinterop_semaphore_info_t sync_sem = {
+            .handle_type = VKINTEROP_HANDLE_SYNC_FD,
             .timeline = VK_FALSE,
             .initial_value = 0,
         };
-        if (vkshare_export_semaphore(a.share, &sync_sem, &bad, &bad_fd) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
-            fprintf(stderr, "expected SYNC_FD vkshare_export_semaphore to fail loudly\n");
+        if (vkinterop_export_semaphore(a.share, &sync_sem, &bad, &bad_fd) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
+            fprintf(stderr, "expected SYNC_FD vkinterop_export_semaphore to fail loudly\n");
             goto cleanup;
         }
-        vkshare_semaphore_info_t sync_timeline = {
-            .handle_type = VKSHARE_HANDLE_SYNC_FD,
+        vkinterop_semaphore_info_t sync_timeline = {
+            .handle_type = VKINTEROP_HANDLE_SYNC_FD,
             .timeline = VK_TRUE,
             .initial_value = 0,
         };
-        if (vkshare_create_semaphore(a.share, &sync_timeline, &bad) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
-            fprintf(stderr, "expected SYNC_FD timeline vkshare_create_semaphore to fail loudly\n");
+        if (vkinterop_create_semaphore(a.share, &sync_timeline, &bad) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
+            fprintf(stderr, "expected SYNC_FD timeline vkinterop_create_semaphore to fail loudly\n");
             goto cleanup;
         }
-        if (vkshare_import_semaphore(b.share, &sync_timeline, -1, &bad) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
-            fprintf(stderr, "expected SYNC_FD timeline vkshare_import_semaphore to fail loudly\n");
+        if (vkinterop_import_semaphore(b.share, &sync_timeline, -1, &bad) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
+            fprintf(stderr, "expected SYNC_FD timeline vkinterop_import_semaphore to fail loudly\n");
             goto cleanup;
         }
-        if (vkshare_import_semaphore(b.share, &sync_sem, -2, &bad) == VK_SUCCESS ||
-            vkshare_last_error()[0] == '\0') {
+        if (vkinterop_import_semaphore(b.share, &sync_sem, -2, &bad) == VK_SUCCESS ||
+            vkinterop_last_error()[0] == '\0') {
             fprintf(stderr, "expected SYNC_FD fd==-2 import to fail loudly\n");
             goto cleanup;
         }
         if (use_semaphores) {
-            vkshare_semaphore_info_t op_sem = {
-                .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+            vkinterop_semaphore_info_t op_sem = {
+                .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
                 .timeline = VK_FALSE,
                 .initial_value = 0,
             };
-            vkshare_semaphore_t op = {0};
-            if (vkshare_create_semaphore(a.share, &op_sem, &op) == VK_SUCCESS) {
+            vkinterop_semaphore_t op = {0};
+            if (vkinterop_create_semaphore(a.share, &op_sem, &op) == VK_SUCCESS) {
                 int sfd = -1;
-                VkResult sr = vkshare_export_sync_fd(a.share, &op, &sfd);
-                vkshare_semaphore_destroy(a.share, &op);
-                if (sr == VK_SUCCESS || vkshare_last_error()[0] == '\0') {
+                VkResult sr = vkinterop_export_sync_fd(a.share, &op, &sfd);
+                vkinterop_semaphore_destroy(a.share, &op);
+                if (sr == VK_SUCCESS || vkinterop_last_error()[0] == '\0') {
                     if (sfd >= 0) close(sfd);
-                    fprintf(stderr, "expected vkshare_export_sync_fd on OPAQUE_FD semaphore to fail loudly\n");
+                    fprintf(stderr, "expected vkinterop_export_sync_fd on OPAQUE_FD semaphore to fail loudly\n");
                     goto cleanup;
                 }
             }
@@ -4827,10 +4827,10 @@ int main(int argc, char **argv) {
         printf("[ok] loud error paths\n");
     }
 
-    if (check_validation_clean("vkshare_test") != 0) {
+    if (check_validation_clean("vkinterop_test") != 0) {
         goto cleanup;
     }
-    printf("vkshare test PASSED\n");
+    printf("vkinterop test PASSED\n");
     rc = 0;
 
 cleanup:

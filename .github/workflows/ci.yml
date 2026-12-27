@@ -26,9 +26,9 @@ jobs:
 
       - name: Test on Mesa Lavapipe with synchronization validation
         env:
-          VKSHARE_VALIDATION: "1"
+          VKINTEROP_VALIDATION: "1"
           VK_ADD_LAYER_PATH: /usr/share/vulkan/explicit_layer.d
-          VKSHARE_REQUIRE_INTEROP: "1"
+          VKINTEROP_REQUIRE_INTEROP: "1"
         run: |
           LVP=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)
           VK_DRIVER_FILES="$LVP" VK_ICD_FILENAMES="$LVP" \
@@ -48,14 +48,14 @@ jobs:
             libwayland-dev libgbm-dev
 
       - name: Configure with ASan + UBSan
-        run: cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVKSHARE_SANITIZE=ON
+        run: cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVKINTEROP_SANITIZE=ON
 
       - name: Build
         run: cmake --build build-asan --parallel
 
       - name: Test under ASan/LSan/UBSan on Mesa Lavapipe
         env:
-          VKSHARE_REQUIRE_INTEROP: "1"
+          VKINTEROP_REQUIRE_INTEROP: "1"
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tests/lsan.supp"

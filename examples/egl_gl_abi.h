@@ -1,10 +1,10 @@
 /*
  * Minimal EGL / OpenGL + GL_EXT_memory_object_fd / GL_EXT_semaphore_fd ABI
- * declarations for examples/vkshare_gl_demo.c (Linux).
+ * declarations for examples/vkinterop_gl_demo.c (Linux).
  * Avoids build-time dependencies on GL/EGL headers; links libEGL.so.1 + libGL.so.1.
  */
-#ifndef VKSHARE_EGL_GL_ABI_H
-#define VKSHARE_EGL_GL_ABI_H
+#ifndef VKINTEROP_EGL_GL_ABI_H
+#define VKINTEROP_EGL_GL_ABI_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -113,4 +113,4 @@ typedef void (*PFNGLSIGNALSEMAPHOREEXTPROC)(GLuint semaphore, GLuint numBufferBa
 }
 #endif
 
-#endif /* VKSHARE_EGL_GL_ABI_H */
+#endif /* VKINTEROP_EGL_GL_ABI_H */

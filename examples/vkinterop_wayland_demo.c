@@ -1,18 +1,18 @@
 /*
- * vkshare_wayland_demo — real Wayland + GBM consumer for vkshare.
+ * vkinterop_wayland_demo — real Wayland + GBM consumer for vkinterop.
  *
  * Allocates a GBM BO on a DRM render node, imports its DMA-BUF into an
- * app-owned Vulkan device through vkshare_import_image(), renders a pattern
+ * app-owned Vulkan device through vkinterop_import_image(), renders a pattern
  * into it with Vulkan, then presents the same buffer through a Wayland
  * xdg-shell window using zwp_linux_dmabuf_v1 and wl_buffer.
  *
  * This exercises the full ownership contract:
- *   GBM producer -> vkshare import -> Vulkan render -> Wayland compositor.
+ *   GBM producer -> vkinterop import -> Vulkan render -> Wayland compositor.
  *
  * Skips cleanly (exit 0) when no Wayland display, render node, or shared
- * format/modifier is available. Set VKSHARE_REQUIRE_WAYLAND=1 to fail instead.
+ * format/modifier is available. Set VKINTEROP_REQUIRE_WAYLAND=1 to fail instead.
  */
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -75,7 +75,7 @@ static uint32_t min_u32(uint32_t a, uint32_t b) {
 }
 
 static int open_render_node(char *path_out, size_t path_size) {
-    const char *override = getenv("VKSHARE_DRM_RENDER_NODE");
+    const char *override = getenv("VKINTEROP_DRM_RENDER_NODE");
     if (override && override[0]) {
         int fd = open(override, O_RDWR | O_CLOEXEC);
         if (fd >= 0) {
@@ -271,10 +271,10 @@ static const struct zwp_linux_buffer_params_v1_listener params_listener_full = {
 };
 
 static int create_vulkan_context(VkInstance *out_instance, VkPhysicalDevice *out_physical, VkDevice *out_device,
-                                 VkQueue *out_queue, uint32_t *out_queue_family, vkshare_device_t **out_share) {
+                                 VkQueue *out_queue, uint32_t *out_queue_family, vkinterop_device_t **out_share) {
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare-wayland-demo",
+        .pApplicationName = "vkinterop-wayland-demo",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo instance_info = {
@@ -368,9 +368,9 @@ static int create_vulkan_context(VkInstance *out_instance, VkPhysicalDevice *out
         return 1;
     }
     vkGetDeviceQueue(*out_device, queue_family, 0, out_queue);
-    r = vkshare_device_create(*out_instance, *out_physical, *out_device, out_share);
+    r = vkinterop_device_create(*out_instance, *out_physical, *out_device, out_share);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create failed: %d (%s)\n", (int)r, vkshare_last_error());
+        fprintf(stderr, "vkinterop_device_create failed: %d (%s)\n", (int)r, vkinterop_last_error());
         return 1;
     }
     return 0;
@@ -579,7 +579,7 @@ static void drain_wayland_after_detach(wayland_state_t *state) {
 }
 
 int main(void) {
-    int require = env_truthy("VKSHARE_REQUIRE_WAYLAND") || env_truthy("VKSHARE_REQUIRE_GBM");
+    int require = env_truthy("VKINTEROP_REQUIRE_WAYLAND") || env_truthy("VKINTEROP_REQUIRE_GBM");
     wayland_state_t state;
     memset(&state, 0, sizeof(state));
     int drm_fd = -1;
@@ -592,8 +592,8 @@ int main(void) {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queue_family = 0;
-    vkshare_device_t *share = NULL;
-    vkshare_image_t imported = {0};
+    vkinterop_device_t *share = NULL;
+    vkinterop_image_t imported = {0};
     uint32_t chosen_drm_format = 0;
     uint64_t chosen_modifier = 0;
     uint32_t chosen_stride = 0;
@@ -636,14 +636,14 @@ int main(void) {
         rc = 0;
         goto cleanup;
     }
-    vkshare_caps_t caps;
-    vkshare_device_caps(share, &caps);
+    vkinterop_caps_t caps;
+    vkinterop_device_caps(share, &caps);
     if (!caps.external_memory_fd || !caps.external_memory_dma_buf || !caps.image_drm_format_modifier) {
         if (require) {
-            fprintf(stderr, "Wayland demo: vkshare lacks DMA-BUF/DRM-modifier support\n");
+            fprintf(stderr, "Wayland demo: vkinterop lacks DMA-BUF/DRM-modifier support\n");
             goto cleanup;
         }
-        printf("[skip] Wayland demo skipped: vkshare lacks DMA-BUF/DRM-modifier support\n");
+        printf("[skip] Wayland demo skipped: vkinterop lacks DMA-BUF/DRM-modifier support\n");
         rc = 0;
         goto cleanup;
     }
@@ -672,23 +672,23 @@ int main(void) {
             continue;
         }
         uint32_t modifier_planes = 0;
-        if (vkshare_query_drm_modifier_planes(share, vk_format, state.pairs[i].modifier, &modifier_planes) != VK_SUCCESS ||
+        if (vkinterop_query_drm_modifier_planes(share, vk_format, state.pairs[i].modifier, &modifier_planes) != VK_SUCCESS ||
             modifier_planes != 1) {
             continue;
         }
-        vkshare_image_info_t info = {
+        vkinterop_image_info_t info = {
             .width = DEMO_WIDTH,
             .height = DEMO_HEIGHT,
             .format = vk_format,
             .usage = DEMO_USAGE,
             .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
             .drm_modifier = state.pairs[i].modifier,
-            .handle_type = VKSHARE_HANDLE_DMA_BUF,
-            .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+            .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+            .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
             .flags = 0,
         };
         VkExternalMemoryFeatureFlags features = 0;
-        if (vkshare_query_image_support(share, &info, &features) != VK_SUCCESS ||
+        if (vkinterop_query_image_support(share, &info, &features) != VK_SUCCESS ||
             (features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0) {
             continue;
         }
@@ -724,22 +724,22 @@ int main(void) {
         fprintf(stderr, "Wayland demo: gbm_bo_get_fd failed: %s\n", strerror(errno));
         goto cleanup;
     }
-    vkshare_image_info_t import_info = {
+    vkinterop_image_info_t import_info = {
         .width = DEMO_WIDTH,
         .height = DEMO_HEIGHT,
         .format = chosen_vk_format,
         .usage = DEMO_USAGE,
         .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
         .drm_modifier = chosen_modifier,
-        .handle_type = VKSHARE_HANDLE_DMA_BUF,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_DMA_BUF,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
         .flags = 0,
     };
-    VkResult r = vkshare_import_image(share, &import_info, import_fd, &imported);
+    VkResult r = vkinterop_import_image(share, &import_info, import_fd, &imported);
     close(import_fd);
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "Wayland demo: vkshare_import_image(GBM fd) failed: %d (%s)\n", (int)r,
-                vkshare_last_error());
+        fprintf(stderr, "Wayland demo: vkinterop_import_image(GBM fd) failed: %d (%s)\n", (int)r,
+                vkinterop_last_error());
         goto cleanup;
     }
     if (imported.row_pitch != chosen_stride) {
@@ -761,8 +761,8 @@ int main(void) {
     xdg_surface_add_listener(state.xdg_surface, &xdg_surface_listener, &state);
     state.toplevel = xdg_surface_get_toplevel(state.xdg_surface);
     xdg_toplevel_add_listener(state.toplevel, &xdg_toplevel_listener, &state);
-    xdg_toplevel_set_title(state.toplevel, "vkshare Wayland/GBM demo");
-    xdg_toplevel_set_app_id(state.toplevel, "vkshare.wayland_demo");
+    xdg_toplevel_set_title(state.toplevel, "vkinterop Wayland/GBM demo");
+    xdg_toplevel_set_app_id(state.toplevel, "vkinterop.wayland_demo");
     wl_surface_commit(state.surface);
     if (wait_until_configured(&state) != 0) {
         fprintf(stderr, "Wayland demo: window was not configured\n");
@@ -784,7 +784,7 @@ int main(void) {
     }
 
     int duration_ms = 1500;
-    const char *duration_env = getenv("VKSHARE_WAYLAND_MS");
+    const char *duration_env = getenv("VKINTEROP_WAYLAND_MS");
     if (duration_env && duration_env[0]) {
         duration_ms = atoi(duration_env);
     }
@@ -865,10 +865,10 @@ cleanup:
         wl_display_disconnect(state.display);
     }
     if (imported.image != VK_NULL_HANDLE || imported.memory != VK_NULL_HANDLE) {
-        vkshare_image_destroy(share, &imported);
+        vkinterop_image_destroy(share, &imported);
     }
     if (share) {
-        vkshare_device_destroy(share);
+        vkinterop_device_destroy(share);
     }
     if (device) {
         vkDestroyDevice(device, NULL);

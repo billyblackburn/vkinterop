@@ -1,6 +1,6 @@
 /*
- * vkshare_hip_demo.c — AMD ROCm / HIP zero-copy Vulkan <-> HIP buffer and
- * external semaphore interop scaffold (mirrors examples/vkshare_cuda_demo.c).
+ * vkinterop_hip_demo.c — AMD ROCm / HIP zero-copy Vulkan <-> HIP buffer and
+ * external semaphore interop scaffold (mirrors examples/vkinterop_cuda_demo.c).
  *
  * Built automatically when hip/hip_runtime_api.h and libamdhip64 are present
  * (via $CONDA_PREFIX, /opt/rocm, or system paths). Compile-verified against
@@ -12,8 +12,8 @@
  * OPAQUE_FD import hangs inside kernel amdgpu_vm_validate).
  *
  * Flow:
- *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) via vkshare_export_buffer()
- *      and a timeline VkSemaphore (OPAQUE_FD) via vkshare_export_semaphore().
+ *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) via vkinterop_export_buffer()
+ *      and a timeline VkSemaphore (OPAQUE_FD) via vkinterop_export_semaphore().
  *   2. HIP matches the exact GPU by UUID via hipDeviceGetUuid() and imports
  *      both handles via hipImportExternalMemory() / hipImportExternalSemaphore().
  *   3. Pass 1 (Vulkan -> HIP): Vulkan writes pattern A and signals timeline=1;
@@ -25,7 +25,7 @@
 #define __HIP_PLATFORM_AMD__
 #endif
 
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <hip/hip_runtime_api.h>
 #include <vulkan/vulkan.h>
@@ -142,9 +142,9 @@ int main(void) {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queue_family = UINT32_MAX;
-    vkshare_device_t *share = NULL;
-    vkshare_buffer_t shared_buf = {0};
-    vkshare_semaphore_t shared_sem = {0};
+    vkinterop_device_t *share = NULL;
+    vkinterop_buffer_t shared_buf = {0};
+    vkinterop_semaphore_t shared_sem = {0};
     int buf_fd = -1;
     int sem_fd = -1;
 
@@ -163,7 +163,7 @@ int main(void) {
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "vkshare_hip_demo",
+        .pApplicationName = "vkinterop_hip_demo",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo ici = {
@@ -290,30 +290,30 @@ int main(void) {
     }
     vkGetDeviceQueue(device, queue_family, 0, &queue);
 
-    if (vkshare_device_create(instance, phys, device, &share) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_device_create failed: %s\n", vkshare_last_error());
+    if (vkinterop_device_create(instance, phys, device, &share) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_device_create failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
-    vkshare_buffer_info_t binfo = {
+    vkinterop_buffer_info_t binfo = {
         .size = DEMO_BUF_BYTES,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
     };
-    if (vkshare_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_buffer failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_buffer(share, &binfo, &shared_buf, &buf_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_buffer failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
-    vkshare_semaphore_info_t sinfo = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t sinfo = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = VK_TRUE,
         .initial_value = 0,
     };
-    if (vkshare_export_semaphore(share, &sinfo, &shared_sem, &sem_fd) != VK_SUCCESS) {
-        fprintf(stderr, "vkshare_export_semaphore failed: %s\n", vkshare_last_error());
+    if (vkinterop_export_semaphore(share, &sinfo, &shared_sem, &sem_fd) != VK_SUCCESS) {
+        fprintf(stderr, "vkinterop_export_semaphore failed: %s\n", vkinterop_last_error());
         goto cleanup;
     }
 
@@ -488,7 +488,7 @@ int main(void) {
         }
     }
     printf("[ok] Pass 2 (HIP -> Vulkan): %u words verified bit-for-bit\n", DEMO_NUM_WORDS);
-    printf("vkshare ROCm/HIP zero-copy interop demo PASSED\n");
+    printf("vkinterop ROCm/HIP zero-copy interop demo PASSED\n");
     rc = 0;
 
 cleanup:
@@ -509,9 +509,9 @@ cleanup:
     if (down_buf) vkDestroyBuffer(device, down_buf, NULL);
     if (down_mem) vkFreeMemory(device, down_mem, NULL);
     if (share) {
-        vkshare_semaphore_destroy(share, &shared_sem);
-        vkshare_buffer_destroy(share, &shared_buf);
-        vkshare_device_destroy(share);
+        vkinterop_semaphore_destroy(share, &shared_sem);
+        vkinterop_buffer_destroy(share, &shared_buf);
+        vkinterop_device_destroy(share);
     }
     if (device) vkDestroyDevice(device, NULL);
     if (instance) vkDestroyInstance(instance, NULL);
