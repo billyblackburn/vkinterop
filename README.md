@@ -412,11 +412,23 @@ if (sync_fd >= 0) close(sync_fd); /* or poll() it first; vkshare kept a duplicat
   `595.99.02` also exposed `sem_sync_fd(export=1 import=1)` and passed all functional checks,
   catching two `oldLayout` test bugs).
 
+## How `vkshare` compares
+
+`vkshare` is intentionally a small, auditable C11 interop building block rather than an allocator or media framework:
+
+| Project | Focus | Difference from `vkshare` |
+| --- | --- | --- |
+| **VulkanMemoryAllocator (VMA)** | C++ Vulkan memory allocator | Allocator-first; `vkshare` wraps OS FDs, semaphores, capability probing, and cross-API handoffs in pure C11. |
+| **`libplacebo` / FFmpeg `hwcontext_vulkan`** | Full rendering / video frameworks | Large GPU/media pipelines with their own abstractions; `vkshare` attaches directly to your existing `VkDevice` with zero extra deps. |
+| **NVIDIA / Khronos SDK samples** | One-off API-pair snippets | Copy-paste samples per vendor; `vkshare` is a reusable, VVL+SyncVal+ASan-tested library with `FD_CLOEXEC`, size checks, and capability queries. |
+| **SDL3 GPU / `wgpu` / Dawn** | Cross-API GPU abstractions | Hide raw OS handles behind a new API; `vkshare` exposes standard Linux FDs and semaphores directly. |
+
 ## Scope and non-goals
 
 `vkshare` deliberately does **not**:
 
 - invent a new interop protocol; it only wraps standard Vulkan extensions
+- target Windows `HANDLE` / Win32 interop (Linux POSIX FD-only so every path stays VVL+SyncVal+ASan-verified on real hardware)
 - create or own a `VkDevice`, `VkQueue`, window surface, swapchain, or undo stack
 - implement a compositor, Wayland protocol, or app-specific integration (for example, Krita's
   host-buffer plugin lives with its app, not here)
