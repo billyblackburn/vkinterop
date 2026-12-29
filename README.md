@@ -73,7 +73,7 @@ Built directly on four standard Khronos extensions (`VK_KHR_external_memory_fd`,
 | **NVIDIA CUDA** *(+ PyTorch)* | [`examples/vkinterop_cuda_demo.c`](examples/vkinterop_cuda_demo.c) | `OPAQUE_FD` buffer + timeline `OPAQUE_FD` | Verified (RTX 4060 / 5090 + VVL) |
 | **OpenGL / EGL** | [`examples/vkinterop_gl_demo.c`](examples/vkinterop_gl_demo.c) | `OPAQUE_FD` buffer + 2 binary `OPAQUE_FD` sems | Verified (RADV + RTX 3070/4060 + VVL) |
 | **GBM / Wayland** | [`examples/vkinterop_gbm_demo.c`](examples/vkinterop_gbm_demo.c), [`examples/vkinterop_wayland_demo.c`](examples/vkinterop_wayland_demo.c) | `DMA_BUF` + DRM format modifier | Verified (RADV GBM+Wayland; NVIDIA GBM) |
-| **AMD ROCm / HIP** *(+ PyTorch)* | [`examples/vkinterop_hip_demo.c`](examples/vkinterop_hip_demo.c) | `OPAQUE_FD` buffer + timeline `OPAQUE_FD` | Compile-verified (ROCm 7.2.4, `-Wall -Wextra`, RADV PCI BDF fallback); runtime pending ROCm dGPU |
+| **AMD ROCm / HIP** *(+ PyTorch)* | [`examples/vkinterop_hip_demo.c`](examples/vkinterop_hip_demo.c) | `OPAQUE_FD` buffer + PCI BDF fallback (host-fence sync on ROCm 7.2.4 Linux) | Verified (Radeon AI PRO R9700 / `gfx1201`, RADV Mesa 25.2.8 + ROCm 7.2.4, VVL `1.4.363`) |
 | **Intel Level Zero / SYCL** | [`examples/vkinterop_l0_demo.c`](examples/vkinterop_l0_demo.c) | `DMA_BUF` buffer (host fence today; `SYNC_FD` ready in `libvkinterop`) | Compile-verified (Level Zero 1.37.0, `-Wall -Wextra`); runtime pending Intel GPU |
 
 > **Python zero-copy pipelines:** See [`pahoehoe/examples/integrations/`](https://github.com/billyblackburn/pahoehoe/tree/main/examples/integrations) for end-to-end Python workflows built on vendored `vkinterop` (Vulkan compute → CUDA/PyTorch/CuPy `__cuda_array_interface__` → EGL/OpenGL textures).
@@ -83,8 +83,11 @@ Built directly on four standard Khronos extensions (`VK_KHR_external_memory_fd`,
 | Stack | Image + Buffer + IPC + Timeline + `SYNC_FD` | GBM | Wayland | CUDA | OpenGL / EGL | OBS (`obs-vkinterop`) | VVL + SyncVal |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **AMD RADV** (Steam Deck, Mesa 26.2) | Pass (`DMA_BUF` + `OPAQUE_FD`, tiled `0x200000008401b03`, NV12 tiled/linear, `SYNC_FD`) | Pass | Pass | N/A | **Pass** (2 binary sems) | Pass (OBS 33.0.3 explicit DRM syncobj) | Pass + ASan/UBSan/LSan |
+| **AMD RADV (RDNA 4)** (Radeon AI PRO R9700 / `gfx1201`, Mesa 25.2.8, ROCm 7.2.4) | Pass (`DMA_BUF` + `OPAQUE_FD`, NV12 tiled `0x200000000000305` + linear `0x0`, `SYNC_FD`)\* | Pass (`renderD129`) | — | **ROCm/HIP: Pass** (`OPAQUE_FD` zero-copy buffer, host-fence sync)\*\* | **Pass** (`radeonsi`, 2 binary sems) | — | Pass (VVL `1.4.363` + SyncVal) |
 | **NVIDIA** (RTX 3070 `595.99`/`615.71`, 4060 `580.178`, 5090 `620.73`) | Pass (`DMA_BUF` + `OPAQUE_FD`, tiled `0x300000000606015`, `SYNC_FD` on `615.71.09`) | Pass | Headless | **Pass** (`CUdeviceptr` + timeline=1/2) | **Pass** (3070/4060, 2 binary sems) | — | Pass |
 | **Mesa Lavapipe** (Ubuntu 24.04 CI) | Pass (`SYNC_FD`) | Skip (no DRM node) | Headless | N/A | Skip (UUID mismatch) | — | Pass + ASan/UBSan/LSan |
+
+<sub>\*On Mesa 25.2.8 RADV GFX1201, importing a dedicated `OPAQUE_FD` image with `VK_IMAGE_TILING_LINEAR` hits a driver surface-metadata bug; use `DMA_BUF` + `DRM_FORMAT_MOD_LINEAR` (`0`) for linear external images. \*\*ROCm 7.2.4 on Linux returns `hipErrorInvalidValue`/`hipErrorNotSupported` from `hipImportExternalSemaphore` across binary/timeline FD modes; `vkinterop_hip_demo` falls back to host-fence sync while keeping the `OPAQUE_FD` buffer zero-copy.</sub>
 
 ## Requirements
 

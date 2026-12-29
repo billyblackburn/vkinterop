@@ -14,12 +14,16 @@
  * Flow:
  *   1. Vulkan exports a 64 KiB VkBuffer (OPAQUE_FD) via vkinterop_export_buffer()
  *      and a timeline VkSemaphore (OPAQUE_FD) via vkinterop_export_semaphore().
- *   2. HIP matches the exact GPU by UUID via hipDeviceGetUuid() and imports
- *      both handles via hipImportExternalMemory() / hipImportExternalSemaphore().
- *   3. Pass 1 (Vulkan -> HIP): Vulkan writes pattern A and signals timeline=1;
- *      HIP waits on timeline=1 and verifies every word bit-for-bit.
+ *   2. HIP matches the exact GPU by UUID (falling back to PCI BDF for RADV) and
+ *      imports the buffer zero-copy via hipImportExternalMemory(). It then tries
+ *      hipImportExternalSemaphore() for timeline GPU-to-GPU sync; when ROCm on
+ *      Linux returns hipErrorInvalidValue / hipErrorNotSupported (observed on
+ *      ROCm 7.2.4 / R9700 gfx1201), it falls back cleanly to host-fence sync
+ *      so bidirectional zero-copy buffer handoff is still verified end-to-end.
+ *   3. Pass 1 (Vulkan -> HIP): Vulkan writes pattern A and signals; HIP waits
+ *      and verifies every word bit-for-bit.
  *   4. Pass 2 (HIP -> Vulkan): HIP writes pattern B into the same device pointer
- *      and signals timeline=2; Vulkan waits on timeline=2 and verifies bit-for-bit.
+ *      and signals; Vulkan waits and verifies bit-for-bit.
  */
 #ifndef __HIP_PLATFORM_AMD__
 #define __HIP_PLATFORM_AMD__
@@ -342,14 +346,28 @@ int main(void) {
         goto cleanup;
     }
 
+    printf("[ok] HIP imported VkBuffer zero-copy (dptr=%p alloc=%llu dedicated=%d)\n",
+           hip_dptr, (unsigned long long)shared_buf.allocation_size, shared_buf.dedicated_allocation);
+
+    bool use_timeline_sem = false;
     hipExternalSemaphoreHandleDesc sem_desc;
     memset(&sem_desc, 0, sizeof(sem_desc));
     sem_desc.type = hipExternalSemaphoreHandleTypeTimelineSemaphoreFd;
     sem_desc.handle.fd = sem_fd;
-    if (!check_hip(hipImportExternalSemaphore(&hip_ext_sem, &sem_desc), "hipImportExternalSemaphore")) {
+    hipError_t sem_err = hipImportExternalSemaphore(&hip_ext_sem, &sem_desc);
+    if (sem_err == hipSuccess) {
+        sem_fd = -1; /* HIP takes ownership on success. */
+        use_timeline_sem = true;
+        printf("[info] HIP imported timeline external semaphore (GPU-to-GPU sync)\n");
+    } else if (sem_err == hipErrorInvalidValue || sem_err == hipErrorNotSupported) {
+        printf("[info] hipImportExternalSemaphore(timeline) returned %s (%s); "
+               "falling back to host-fence sync (buffer stays zero-copy)\n",
+               hipGetErrorName(sem_err), hipGetErrorString(sem_err));
+        hip_ext_sem = NULL;
+    } else {
+        check_hip(sem_err, "hipImportExternalSemaphore");
         goto cleanup;
     }
-    sem_fd = -1; /* HIP takes ownership on success. */
 
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(phys, &mp);
@@ -405,23 +423,33 @@ int main(void) {
     };
     VkSubmitInfo sub1 = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = &tl_sig,
+        .pNext = use_timeline_sem ? &tl_sig : NULL,
         .commandBufferCount = 1,
         .pCommandBuffers = &cmds[0],
-        .signalSemaphoreCount = 1,
-        .pSignalSemaphores = &shared_sem.semaphore,
+        .signalSemaphoreCount = use_timeline_sem ? 1u : 0u,
+        .pSignalSemaphores = use_timeline_sem ? &shared_sem.semaphore : NULL,
     };
-    if (vkQueueSubmit(queue, 1, &sub1, VK_NULL_HANDLE) != VK_SUCCESS) {
+    if (vkQueueSubmit(queue, 1, &sub1, use_timeline_sem ? VK_NULL_HANDLE : fence) != VK_SUCCESS) {
         goto cleanup;
+    }
+    if (!use_timeline_sem) {
+        if (vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
+            vkResetFences(device, 1, &fence) != VK_SUCCESS) {
+            goto cleanup;
+        }
     }
 
     host_buf = (uint32_t *)calloc(DEMO_NUM_WORDS, sizeof(uint32_t));
-    hipExternalSemaphoreWaitParams hip_wait;
-    memset(&hip_wait, 0, sizeof(hip_wait));
-    hip_wait.params.fence.value = 1;
-    if (!check_hip(hipWaitExternalSemaphoresAsync(&hip_ext_sem, &hip_wait, 1, stream),
-                   "hipWaitExternalSemaphoresAsync(1)") ||
-        !check_hip(hipMemcpyAsync(host_buf, hip_dptr, (size_t)DEMO_BUF_BYTES, hipMemcpyDeviceToHost, stream),
+    if (use_timeline_sem) {
+        hipExternalSemaphoreWaitParams hip_wait;
+        memset(&hip_wait, 0, sizeof(hip_wait));
+        hip_wait.params.fence.value = 1;
+        if (!check_hip(hipWaitExternalSemaphoresAsync(&hip_ext_sem, &hip_wait, 1, stream),
+                       "hipWaitExternalSemaphoresAsync(1)")) {
+            goto cleanup;
+        }
+    }
+    if (!check_hip(hipMemcpyAsync(host_buf, hip_dptr, (size_t)DEMO_BUF_BYTES, hipMemcpyDeviceToHost, stream),
                    "hipMemcpyAsync(D2H)") ||
         !check_hip(hipStreamSynchronize(stream), "hipStreamSynchronize(Pass 1)")) {
         goto cleanup;
@@ -432,20 +460,29 @@ int main(void) {
             goto cleanup;
         }
     }
-    printf("[ok] Pass 1 (Vulkan -> HIP): %u words verified bit-for-bit\n", DEMO_NUM_WORDS);
+    printf("[ok] Pass 1 (Vulkan -> HIP, %s): %u words verified bit-for-bit\n",
+           use_timeline_sem ? "timeline=1" : "host-fence", DEMO_NUM_WORDS);
 
     /* Pass 2 (HIP -> Vulkan): timeline = 2 */
     for (uint32_t i = 0; i < DEMO_NUM_WORDS; ++i) {
         host_buf[i] = (i * 40503u) ^ 0x5A3C96E1u;
     }
-    hipExternalSemaphoreSignalParams hip_sig;
-    memset(&hip_sig, 0, sizeof(hip_sig));
-    hip_sig.params.fence.value = 2;
     if (!check_hip(hipMemcpyAsync(hip_dptr, host_buf, (size_t)DEMO_BUF_BYTES, hipMemcpyHostToDevice, stream),
-                   "hipMemcpyAsync(H2D)") ||
-        !check_hip(hipSignalExternalSemaphoresAsync(&hip_ext_sem, &hip_sig, 1, stream),
-                   "hipSignalExternalSemaphoresAsync(2)")) {
+                   "hipMemcpyAsync(H2D)")) {
         goto cleanup;
+    }
+    if (use_timeline_sem) {
+        hipExternalSemaphoreSignalParams hip_sig;
+        memset(&hip_sig, 0, sizeof(hip_sig));
+        hip_sig.params.fence.value = 2;
+        if (!check_hip(hipSignalExternalSemaphoresAsync(&hip_ext_sem, &hip_sig, 1, stream),
+                       "hipSignalExternalSemaphoresAsync(2)")) {
+            goto cleanup;
+        }
+    } else {
+        if (!check_hip(hipStreamSynchronize(stream), "hipStreamSynchronize(Pass 2 H2D)")) {
+            goto cleanup;
+        }
     }
 
     vkBeginCommandBuffer(cmds[1], &bi);
@@ -461,10 +498,10 @@ int main(void) {
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo sub2 = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = &tl_wait,
-        .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &shared_sem.semaphore,
-        .pWaitDstStageMask = &wait_stage,
+        .pNext = use_timeline_sem ? &tl_wait : NULL,
+        .waitSemaphoreCount = use_timeline_sem ? 1u : 0u,
+        .pWaitSemaphores = use_timeline_sem ? &shared_sem.semaphore : NULL,
+        .pWaitDstStageMask = use_timeline_sem ? &wait_stage : NULL,
         .commandBufferCount = 1,
         .pCommandBuffers = &cmds[1],
     };
@@ -472,7 +509,9 @@ int main(void) {
         vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
         goto cleanup;
     }
-    check_hip(hipStreamSynchronize(stream), "hipStreamSynchronize(Pass 2)");
+    if (use_timeline_sem) {
+        check_hip(hipStreamSynchronize(stream), "hipStreamSynchronize(Pass 2)");
+    }
 
     VkMappedMemoryRange inv_r = {
         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
@@ -487,8 +526,10 @@ int main(void) {
             goto cleanup;
         }
     }
-    printf("[ok] Pass 2 (HIP -> Vulkan): %u words verified bit-for-bit\n", DEMO_NUM_WORDS);
-    printf("vkinterop ROCm/HIP zero-copy interop demo PASSED\n");
+    printf("[ok] Pass 2 (HIP -> Vulkan, %s): %u words verified bit-for-bit\n",
+           use_timeline_sem ? "timeline=2" : "host-fence", DEMO_NUM_WORDS);
+    printf("vkinterop ROCm/HIP zero-copy interop demo PASSED (%s)\n",
+           use_timeline_sem ? "timeline semaphore" : "buffer zero-copy + host-fence sync");
     rc = 0;
 
 cleanup:
